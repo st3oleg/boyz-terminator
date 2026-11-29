@@ -1,6 +1,6 @@
 [Unit]
 Description=Socket web del Rover Terminator su Tailscale
-After=tailscaled.service
+# FreeBind consente di aprire il socket prima che Tailscale assegni l'indirizzo.
 
 [Socket]
 ListenStream=100.73.187.83:8080
