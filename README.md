@@ -41,6 +41,15 @@ sudo systemctl enable --now terminator-rover.socket
 
 Prima della prima richiesta è normale che `terminator-rover.socket` sia `active` e `terminator-rover.service` sia `inactive`. Un `git pull` aggiorna i file nel clone. Se systemd risponde `Unit ... not found`, esegui l'installazione indicata sopra. Per ripristinare l'avvio dopo una prova diagnostica, usa `sudo systemctl start terminator-rover.socket`.
 
+Con `overlayroot` attivo, installa o aggiorna le unità nel filesystem persistente. Un'installazione fatta solo nello strato scrivibile dell'overlay può sparire al riavvio. Per verificare l'avvio automatico, chiudi le pagine del Rover, riavvialo da fermo ed esegui dalla radice del repository, prima di aprire la plancia:
+
+```bash
+bash deploy/systemd/test-rover-socket.sh
+```
+
+Il test verifica che il socket sia in ascolto e il servizio ancora inattivo. Poi invia una richiesta a `/healthz` per provare l'attivazione. Se la prova riesce, il servizio rimane attivo. Per verificare anche il percorso dall'Hub, ripeti il boot e usa **Apri la pagina del Rover** come prima richiesta.
+
+
 Il 27 novembre 2026 l'operatore ha confermato l'avvio dall'Hub e il FIX con il Rover fermo. I dettagli sono nella [diagnostica RTK](docs/gap_analisi_risoluzione_GPSRTK.md#verifica-del-27-novembre-2026).
 
 ## Aggiornamento della pagina nel browser
