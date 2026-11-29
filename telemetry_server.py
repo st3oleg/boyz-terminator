@@ -406,6 +406,10 @@ def stop_all_motors():
 
 # --- GESTIONE FILE E ROTTE HTTP ---
 
+async def handle_health(request):
+    return web.json_response({"status": "ready"}, headers={"Cache-Control": "no-store"})
+
+
 async def handle_index(request):
     file_path = os.path.join(STATIC_DIR, "index.html")
     if os.path.exists(file_path):
@@ -1127,6 +1131,7 @@ async def on_cleanup(app):
 app = web.Application()
 
 # Rotte Pagine Web
+app.router.add_get('/healthz', handle_health)
 app.router.add_get('/', handle_index)
 app.router.add_get('/index.html', handle_index)
 app.router.add_get('/registrazioni.html', handle_registrazioni)
