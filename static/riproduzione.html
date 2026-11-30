@@ -27,23 +27,26 @@
     .table-wrap{max-height:320px;overflow:auto}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{padding:6px 9px;border-bottom:1px solid #30435c;text-align:left;white-space:nowrap}
     pre{max-height:420px;overflow:auto;background:#07111d;padding:12px;border-radius:8px;font-size:.75rem}
   </style>
+  <script src="runtime-config.js"></script>
 </head>
 <body>
-  <nav><a href="index.html">Mappa</a><a href="autopilota.html">Teleoperazione</a><a href="registrazioni.html">Rilievo</a></nav>
+  <nav><a href="index.html">Mappa</a><a id="replay-teleop" href="autopilota.html">Teleoperazione</a><a id="replay-archive" href="missioni.html" hidden>Registrazioni</a><a href="registrazioni.html">Rilievo</a></nav>
   <h1>Riproduzione traccia</h1>
-  <p class="muted">Preparazione e anteprima live. Questa pagina non avvia il movimento: i motori restano sotto il controllo manuale.</p>
+  <p id="replay-mode" class="muted">Preparazione e anteprima live. Questa pagina non avvia il movimento: i motori restano sotto il controllo manuale.</p>
   <section class="panel">
     <h2>1. Storico delle tracce</h2>
+    <div id="replay-rover-connect">
     <label for="rover-url">Indirizzo del Rover</label>
     <input id="rover-url" type="url" size="42" placeholder="http://terminator.local:8080">
     <button id="connect" type="button">Connetti al Rover</button>
     <span id="connection" class="badge">Non connesso</span>
     <p class="muted">Se hai aperto questa pagina con <code>file:///</code>, indica qui l’indirizzo del Rover. Puoi anche aprire <a id="rover-page" href="#">la pagina servita dal Rover</a> per condividere automaticamente il geofence selezionato nella Mappa.</p>
+    </div>
     <div class="grid">
-      <div><label for="pc-files">Tracce dal PC (più file JSON)</label><input id="pc-files" type="file" accept=".json,application/json" multiple></div>
+      <div><label id="replay-import-label" for="pc-files">Tracce dal PC (più file JSON)</label><input id="pc-files" type="file" accept=".json,application/json" multiple></div>
       <div><label for="pc-folder">Oppure scegli una cartella del PC</label><input id="pc-folder" type="file" webkitdirectory multiple></div>
     </div>
-    <p class="muted">Il browser legge solo i file che scegli tu. Le tracce del PC non vengono caricate o salvate sul Rover quando le visualizzi.</p>
+    <p id="replay-import-note" class="muted">Il browser legge solo i file che scegli tu. Le tracce del PC non vengono caricate o salvate sul Rover quando le visualizzi.</p>
     <label for="history">Registrazioni disponibili</label>
     <select id="history" size="8"><option value="">Collega il Rover o scegli file dal PC.</option></select>
     <button id="refresh" class="secondary" type="button">Aggiorna storico Rover</button>
@@ -93,15 +96,17 @@
       <button id="save-rover-fence" type="button" disabled>Salva sul Rover in Geofencing</button>
     </div>
     <p id="fence-save-status" class="muted">Sul PC scegli la cartella principale <code>boyz-terminator-main</code>: la pagina userà la sottocartella <code>Geofencing</code>.</p>
-    <label for="saved-fences">Geofence salvati sul Rover</label>
+    <label id="replay-fence-label" for="saved-fences">Geofence salvati sul Rover</label>
     <select id="saved-fences"><option value="">Nessun elenco caricato</option></select>
     <button id="refresh-fences" class="secondary" type="button">Aggiorna elenco</button>
     <button id="open-rover-fence" class="secondary" type="button">Apri geofence scelto</button>
+    <div id="replay-live-actions">
     <p class="muted">La traccia deve restare interamente all’interno del poligono, con almeno 0,75 m di margine per il suo centro. Questo margine è solo un parametro iniziale di verifica, non garantisce lo spazio per l’intero robot.</p>
     <button id="load" type="button" disabled>Valida la traccia selezionata e mostra anteprima live</button>
     <button id="unload" class="secondary" type="button">Chiudi anteprima</button>
+    </div>
   </section>
-  <section class="panel" aria-live="polite">
+  <section id="replay-live-status" class="panel" aria-live="polite">
     <h2>Stato</h2>
     <p id="message" class="muted">In attesa.</p>
     <dl>

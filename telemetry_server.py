@@ -13,7 +13,9 @@ import sys
 import os
 import glob
 import math
+import hmac
 import json
+from uuid import uuid4
 import asyncio
 import time
 import subprocess
@@ -26,7 +28,7 @@ from aiohttp import web
 
 BASE_DIR = "/home/terminator/Documents"
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-MISSIONS_DIR = os.path.join(BASE_DIR, "missions")
+MISSIONS_DIR = os.environ.get("ROVER_MISSIONS_DIR") or os.path.join(BASE_DIR, "missions")
 os.makedirs(MISSIONS_DIR, exist_ok=True)
 GEOFENCING_DIR = os.path.join(BASE_DIR, "Geofencing")
 os.makedirs(GEOFENCING_DIR, exist_ok=True)
@@ -38,6 +40,7 @@ from modules.imu import IMUReader
 from modules.hub_outbox import OutboxFull
 from modules.hub_reporter import HubReporter
 from modules.motor import MotorDriver
+from modules.mission_archive import mission_body, persist_mission
 from modules.route_replay import RouteReplay, load_mission, list_mission_history
 from modules.geofence_store import save_geofence, load_geofence, list_geofences, normalize_geofence
 from modules.csi_camera import CSICamera
@@ -159,6 +162,8 @@ WATCHDOG_TIMEOUT = 1.0  # Arresto se nessun segnale per oltre 1.0 secondo
 # Stato Registrazione Filari GPS
 is_recording = False
 has_unsaved_record = False
+record_save_in_progress = False
+record_save_key = None
 current_mission_name = "Filare_1"
 recorded_points = []
 recorded_events = []
@@ -410,6 +415,51 @@ async def handle_health(request):
     return web.json_response({"status": "ready"}, headers={"Cache-Control": "no-store"})
 
 
+async def handle_map_telemetry(request):
+    sample = map_telemetry_snapshot()
+    return web.json_response(sample, headers={"Cache-Control": "no-store"})
+
+
+def preview_replay_pose(route, g_data, i_data):
+    rtcm_state = rtcm_client.snapshot()
+    return route.preview(
+        lat=g_data["lat"], lon=g_data["lon"],
+        rtk_status=g_data["rtk_status"],
+        fix_timestamp=g_data["last_update"], now=time.time(),
+        imu_yaw_deg=i_data["yaw"],
+        imu_age_seconds=(time.time() - i_data["last_update"] if i_data["last_update"] else None),
+        rtcm_age_seconds=rtcm_state.get("age_seconds"),
+        rtcm_connected=rtcm_state.get("connected", False),
+        obstacle_clear=False,
+        speed_kmh=g_data.get("speed_kmh"),
+        course_over_ground_deg=g_data.get("heading"),
+        course_age_seconds=(time.time() - g_data["course_update"] if g_data.get("course_update") else None),
+    )
+
+
+def validate_replay_snapshot(data):
+    if not isinstance(data, dict) or not isinstance(data.get("mission"), dict):
+        raise ValueError("Missione non valida")
+    candidate = RouteReplay(data["mission"], normalize_geofence(data.get("geofence")))
+    return {
+        "ok": True, "points_count": len(candidate.path), "length_m": round(candidate.length_m, 2),
+        "preview": preview_replay_pose(candidate, gps.get_data(), imu.get_data()),
+    }
+
+
+async def handle_replay_validation(request):
+    token = os.environ.get("ROVER_HUB_TOKEN", "")
+    header = request.headers.get("Authorization", "")
+    if not token or not header.isascii() or not hmac.compare_digest(header, "Bearer " + token):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    try:
+        data = await request.clone(client_max_size=5_100_000).json()
+        result = await asyncio.to_thread(validate_replay_snapshot, data)
+    except (TypeError, ValueError, RecursionError) as exc:
+        result = {"ok": False, "detail": str(exc)}
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+
 async def handle_index(request):
     file_path = os.path.join(STATIC_DIR, "index.html")
     if os.path.exists(file_path):
@@ -500,6 +550,7 @@ async def handle_runtime_config(request):
 async def ws_handler(request):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
+    global record_save_in_progress, record_save_key
     global recorded_events, pwr_sx, pwr_dx, motor_trim_pct
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
@@ -689,6 +740,8 @@ async def ws_handler(request):
                             }))
 
                     elif msg_type == "start_record":
+                        if record_save_in_progress:
+                            continue
                         requested_name = cmd_data.get("mission_name", "Filare")
                         if not isinstance(requested_name, str):
                             requested_name = ""
@@ -700,6 +753,7 @@ async def ws_handler(request):
                                 "message": "Nome missione non valido: usa lettere, numeri, spazi, _ o - (massimo 64 caratteri).",
                             }))
                             continue
+                        record_save_key = None
                         current_mission_name = requested_name
                         recorded_points = []
                         recorded_events = []
@@ -709,6 +763,8 @@ async def ws_handler(request):
                         print(f"[REC] Avvio '{current_mission_name}'")
 
                     elif msg_type == "stop_record":
+                        if record_save_in_progress:
+                            continue
                         is_recording = False
                         if not has_unsaved_record:
                             await ws.send_str(json.dumps({
@@ -717,36 +773,40 @@ async def ws_handler(request):
                             }))
                             continue
 
-                        filename = f"{current_mission_name}_{int(time.time())}.json"
-                        out_path = os.path.join(MISSIONS_DIR, filename)
+                        record_save_in_progress = True
+                        if record_save_key is None:
+                            timestamp = time.time()
+                            record_save_key = (f"{current_mission_name}_{int(timestamp)}_{uuid4().hex[:8]}.json", timestamp)
+                        filename, timestamp = record_save_key
                         try:
-                            os.makedirs(MISSIONS_DIR, exist_ok=True)
-                            with open(out_path, "w", encoding="utf-8") as f:
-                                json.dump({
-                                    "schema_version": 3,
-                                    "mission": current_mission_name,
-                                    "timestamp": time.time(),
-                                    "points_count": len(recorded_points),
-                                    "sampling": "one sample per new GNSS GGA update",
-                                    "motor_calibration": {
-                                        "differential_trim_pct": motor_trim_pct,
-                                        "trim_sign": "positive boosts right and reduces left",
-                                        "nominal_percentages_are_dashboard_commands": True,
-                                        "driver_percentages_are_pwm_command_setpoints": True,
-                                    },
-                                    "diagnostic_events": recorded_events,
-                                    "points": recorded_points
-                                }, f, indent=2)
-                        except Exception as exc:
-                            print(f"[REC] Errore salvataggio '{out_path}': {exc}")
+                            content = await asyncio.to_thread(mission_body, {
+                                "schema_version": 3,
+                                "mission": current_mission_name,
+                                "timestamp": timestamp,
+                                "points_count": len(recorded_points),
+                                "sampling": "one sample per new GNSS GGA update",
+                                "motor_calibration": {
+                                    "differential_trim_pct": motor_trim_pct,
+                                    "trim_sign": "positive boosts right and reduces left",
+                                    "nominal_percentages_are_dashboard_commands": True,
+                                    "driver_percentages_are_pwm_command_setpoints": True,
+                                },
+                                "diagnostic_events": recorded_events,
+                                "points": recorded_points,
+                            })
+                            storage, out_path = await persist_mission(MISSIONS_DIR, filename, content)
+                        except (OSError, ValueError, RecursionError) as exc:
+                            print(f"[REC] Salvataggio non riuscito ({type(exc).__name__})")
                             await ws.send_str(json.dumps({
                                 "type": "record_save_error",
-                                "message": str(exc),
+                                "message": "Salvataggio non riuscito. I dati restano in memoria: riprova.",
                             }))
                             continue
+                        finally:
+                            record_save_in_progress = False
 
                         has_unsaved_record = False
-                        print(f"[REC] Salvata '{out_path}' punti={len(recorded_points)}")
+                        print(f"[REC] Salvata '{filename}' su {storage} punti={len(recorded_points)}")
 
                         resp = json.dumps({
                             "type": "record_completed",
@@ -754,6 +814,7 @@ async def ws_handler(request):
                             "points_count": len(recorded_points),
                             "filename": filename,
                             "file_path": out_path,
+                            "storage": storage,
                             "diagnostic_events_count": len(recorded_events),
                             "centerline": recorded_points
                         })
@@ -803,20 +864,7 @@ async def telemetry_broadcaster(app):
         g_data = gps.get_data()
         i_data = imu.get_data()
         if replay_route is not None:
-            rtcm_state = rtcm_client.snapshot()
-            replay_preview = replay_route.preview(
-                lat=g_data["lat"], lon=g_data["lon"],
-                rtk_status=g_data["rtk_status"],
-                fix_timestamp=g_data["last_update"], now=time.time(),
-                imu_yaw_deg=i_data["yaw"],
-                imu_age_seconds=(time.time() - i_data["last_update"] if i_data["last_update"] else None),
-                rtcm_age_seconds=rtcm_state.get("age_seconds"),
-                rtcm_connected=rtcm_state.get("connected", False),
-                obstacle_clear=False,
-                speed_kmh=g_data.get("speed_kmh"),
-                course_over_ground_deg=g_data.get("heading"),
-                course_age_seconds=(time.time() - g_data["course_update"] if g_data.get("course_update") else None),
-            )
+            replay_preview = preview_replay_pose(replay_route, g_data, i_data)
 
         # Registra una sola volta ogni nuovo GGA, normalmente a 1 Hz.
         fix_timestamp = float(g_data.get("last_update") or 0.0)
@@ -907,7 +955,7 @@ async def telemetry_broadcaster(app):
             },
             "recorder": {
                 "is_recording": is_recording,
-                "can_save": has_unsaved_record,
+                "can_save": has_unsaved_record and not record_save_in_progress,
                 "points_count": len(recorded_points)
             },
             "replay": {
@@ -960,6 +1008,25 @@ async def poll_base_position(app):
         await asyncio.sleep(5)
 
 
+def map_telemetry_snapshot():
+    g_data = gps.get_data()
+    i_data = imu.get_data()
+    return {
+        "lat": g_data["lat"] if g_data["last_update"] else None,
+        "lon": g_data["lon"] if g_data["last_update"] else None,
+        "alt": g_data["alt"] if g_data["last_update"] else None,
+        "satellites": g_data["satellites"],
+        "rtk_status": g_data["rtk_status"],
+        "fix_timestamp": g_data["last_update"] or None,
+        "speed_kmh": g_data.get("speed_kmh", 0.0),
+        "heading": g_data.get("heading", 0.0),
+        "pitch": i_data.get("pitch", 0.0),
+        "roll": i_data.get("roll", 0.0),
+        "yaw": i_data.get("yaw", 0.0),
+        "rtcm": rtcm_client.snapshot(),
+    }
+
+
 async def rover_uplink_task(app):
     """Send the latest Rover state to the Base for live/offline map display."""
     if not BASE_API_URL:
@@ -972,22 +1039,7 @@ async def rover_uplink_task(app):
         headers["Authorization"] = f"Bearer {BASE_API_TOKEN}"
 
     while True:
-        g_data = gps.get_data()
-        i_data = imu.get_data()
-        payload = {
-            "lat": g_data["lat"] if g_data["last_update"] else None,
-            "lon": g_data["lon"] if g_data["last_update"] else None,
-            "alt": g_data["alt"] if g_data["last_update"] else None,
-            "satellites": g_data["satellites"],
-            "rtk_status": g_data["rtk_status"],
-            "fix_timestamp": g_data["last_update"] or None,
-            "speed_kmh": g_data.get("speed_kmh", 0.0),
-            "heading": g_data.get("heading", 0.0),
-            "pitch": i_data.get("pitch", 0.0),
-            "roll": i_data.get("roll", 0.0),
-            "yaw": i_data.get("yaw", 0.0),
-            "rtcm": rtcm_client.snapshot(),
-        }
+        payload = map_telemetry_snapshot()
         try:
             async with session.post(BASE_API_URL, json=payload, headers=headers) as response:
                 if response.status >= 400:
@@ -1132,6 +1184,7 @@ app = web.Application()
 
 # Rotte Pagine Web
 app.router.add_get('/healthz', handle_health)
+app.router.add_get('/api/map/telemetry', handle_map_telemetry)
 app.router.add_get('/', handle_index)
 app.router.add_get('/index.html', handle_index)
 app.router.add_get('/registrazioni.html', handle_registrazioni)
@@ -1140,6 +1193,7 @@ app.router.add_get('/autopilota.html', handle_autopilota)
 app.router.add_get('/riproduzione.html', handle_riproduzione)
 app.router.add_get('/riproduzione.js', handle_riproduzione_js)
 app.router.add_get('/api/replay/missions', handle_replay_missions)
+app.router.add_post('/api/replay/validate', handle_replay_validation)
 app.router.add_get('/api/recordings/mission', handle_mission_download)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
 app.router.add_get('/automatico.html', handle_autopilota)

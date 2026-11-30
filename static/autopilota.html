@@ -675,11 +675,15 @@
                         canSaveRecord = false;
                         if (data.centerline && data.centerline.length >= 2) renderCenterline(data.centerline);
                         const hasUsableTrace = Number(data.points_count) >= 2;
+                        const fallback = data.storage === 'rover';
                         showRecordSaveNotice(
-                            hasUsableTrace ? 'success' : 'warning',
-                            hasUsableTrace ? 'Traccia salvata con successo' : 'File salvato, traccia troppo corta',
-                            `${data.points_count} punti registrati`,
-                            data.file_path || data.filename || 'Percorso del file non ricevuto dal server.'
+                            fallback || !hasUsableTrace ? 'warning' : 'success',
+                            fallback ? 'HP non confermato: missione salvata sul Raspberry'
+                                : hasUsableTrace ? (data.storage === 'hp' ? 'Missione salvata su HP' : 'Traccia salvata')
+                                : 'File salvato, traccia troppo corta',
+                            fallback ? `${data.points_count} punti · puoi sincronizzarli da Registrazioni sull’HP.`
+                                : `${data.points_count} punti registrati`,
+                            data.file_path || data.filename || ''
                         );
                         resetSaveButton();
                     }

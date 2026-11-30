@@ -3,6 +3,14 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const R = 6371000;
+  const config = window.TERMINATOR_CONFIG || {};
+  const shared = config.sharedMap === true;
+  const archiveUrl = '/api/v1/recordings';
+  const perimeterUrl = '/api/v1/map/perimeters';
+  let archivedMissions = [];
+  let sharedFences = [];
+  let fenceRequest = 0;
+  let validating = false;
   let ws = null;
   let connectionId = 0;
   let activeRoverBase = null;
@@ -48,10 +56,10 @@
     return true;
   }
   function refreshReady() {
-    $('load').disabled = !(selectedTrace && fence && ws?.readyState === WebSocket.OPEN);
+    $('load').disabled = !(selectedTrace && fence && !validating && (shared || ws?.readyState === WebSocket.OPEN));
     $('download').disabled = !selectedTrace;
     $('save-pc-fence').disabled = !fence;
-    $('save-rover-fence').disabled = !(fence && ws?.readyState === WebSocket.OPEN);
+    $('save-rover-fence').disabled = !(fence && (shared || ws?.readyState === WebSocket.OPEN));
   }
 
   function connect() {
@@ -139,8 +147,76 @@
     };
   }
 
+  async function readHub(url, options) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(12000), ...options });
+    if (response.status === 409) throw new Error('Perimetri modificati nel frattempo. Riprova il salvataggio.');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  }
+
+  function missionUrl(item) {
+    return `${archiveUrl}/${encodeURIComponent(item.device_id)}/mission?${new URLSearchParams({ filename: item.filename })}`;
+  }
+
+  async function loadSharedMissions() {
+    try {
+      const data = await readHub(archiveUrl);
+      archivedMissions = data.recordings;
+      renderHistoryList();
+      show('history-status', archivedMissions.length
+        ? `${archivedMissions.length} tracce nell’archivio HP.`
+        : 'Nessuna traccia su HP. Importa file JSON o sincronizza dal Rover in Registrazioni.');
+    } catch (error) {
+      show('history-status', 'Archivio missioni HP non disponibile: ' + error.message);
+    }
+  }
+
+  async function loadSharedFences({ openSelected = false } = {}) {
+    const request = ++fenceRequest;
+    try {
+      const { collection } = await readHub(perimeterUrl);
+      if (request !== fenceRequest) return;
+      sharedFences = collection.features.filter(item => item.geometry?.type === 'Polygon' && item.geometry.coordinates.length === 1);
+      const previous = $('saved-fences').value;
+      $('saved-fences').replaceChildren(
+        new Option('Scegli un geofence', ''),
+        ...sharedFences.map((item, index) => new Option(item.properties?.name || `Area ${index + 1}`, item.properties?.replay_id || String(index)))
+      );
+      if (Array.from($('saved-fences').options).some(option => option.value === previous)) $('saved-fences').value = previous;
+      const index = $('saved-fences').selectedIndex - 1;
+      if (openSelected && index >= 0) openSharedFence();
+      else if (openSelected && sharedFences.length === 1) {
+        $('saved-fences').selectedIndex = 1;
+        openSharedFence();
+      } else if (openSelected) show('fence-status', 'Scegli un geofence dall’archivio HP.');
+    } catch (error) {
+      if (request === fenceRequest) show('fence-status', 'Archivio geofence HP non disponibile: ' + error.message);
+    }
+  }
+
+  function openSharedFence() {
+    const feature = sharedFences[$('saved-fences').selectedIndex - 1];
+    if (!feature) return show('fence-save-status', 'Seleziona un geofence dall’archivio HP.');
+    try {
+      importedFence = normalizeFence(feature);
+      fenceOverride = true;
+      localFenceSource = 'Geofence caricato dall’archivio HP.';
+      $('fence-name').value = feature.properties?.name || 'Geofence_1';
+      readSelectedFence();
+    } catch (error) {
+      show('fence-status', 'Geofence non leggibile: ' + error.message);
+    }
+  }
+
   function renderHistoryList() {
     const previous = $('history').value;
+    if (shared) {
+      $('history').replaceChildren(new Option('Seleziona una traccia', ''), ...archivedMissions.map(item =>
+        new Option(`${item.title} · ${item.filename} · ${item.points} punti`, missionUrl(item))));
+      $('history').value = archivedMissions.some(item => missionUrl(item) === previous) ? previous : $('history').options[1]?.value || '';
+      if ($('history').value !== previous || !selectedTrace) selectHistory();
+      return;
+    }
     const roverGroup = document.createElement('optgroup');
     roverGroup.label = `Rover (${roverHistory.length})`;
     for (const item of roverHistory) {
@@ -187,6 +263,17 @@
     clearTrace();
     if (!key) return;
     show('trace-title', 'Lettura della traccia…');
+    if (shared) {
+      const item = archivedMissions.find(entry => missionUrl(entry) === key);
+      if (!item) return;
+      try {
+        const mission = await readHub(key);
+        if (request === selectionRequest) setSelectedTrace(mission, 'Archivio HP', item.filename);
+      } catch (error) {
+        if (request === selectionRequest) show('trace-title', 'Traccia non leggibile dall’HP: ' + error.message);
+      }
+      return;
+    }
     if (key.startsWith('rover:')) {
       if (!send({type: 'replay_read', filename: key.slice(6), request_id: request})) {
         show('trace-title', 'Rover non connesso. Imposta l’indirizzo e premi Connetti.');
@@ -236,7 +323,7 @@
     show('trace-count', `${points.length} (${valid.length} con coordinate)`);
     show('trace-quality', Object.entries(quality).map(([status, count]) => `${status}: ${count}`).join(' · ') || '—');
     show('trace-length', meters(length));
-    show('trace-motors', points.filter(p => p && ('motor_left_pct' in p || 'motor_left_output_pct' in p)).length);
+    show('trace-motors', points.filter(p => p && typeof p === 'object' && ('motor_left_pct' in p || 'motor_left_output_pct' in p)).length);
     show('point-note', points.length > 500 ? `Mostrati i primi 500 di ${points.length} punti; il JSON completo è disponibile qui sotto.` : `${points.length} punti disponibili.`);
     renderPointTable(points.slice(0, 500));
     refreshReady();
@@ -395,6 +482,7 @@
   }
   function readSelectedFence() {
     if (fenceOverride) { applyFence(importedFence, localFenceSource || 'Geofence scelto in questa pagina.'); return; }
+    if (shared) return;
     try {
       const saved = stored('terminator_zones_geojson');
       const features = saved ? JSON.parse(saved)?.features : null;
@@ -425,12 +513,42 @@
   $('rover-url').addEventListener('change', updateRoverPageLink);
   $('connect').onclick = connect;
   $('refresh').onclick = () => {
+    if (shared) return loadSharedMissions();
     if (!send({type: 'replay_history'})) connect();
     else show('history-status', 'Aggiornamento dello storico Rover…');
   };
   $('history').onchange = selectHistory;
-  $('pc-files').onchange = event => addPcFiles(event.target.files);
-  $('pc-folder').onchange = event => addPcFiles(event.target.files);
+  async function importSharedFiles(fileList) {
+    let archived = 0;
+    let failures = 0;
+    for (const file of fileList) {
+      if (!file.name.toLowerCase().endsWith('.json')) continue;
+      try {
+        if (file.size > 5_000_000) throw new Error('File oltre 5 MB');
+        await readHub(archiveUrl + '/import?' + new URLSearchParams({ filename: file.name }), {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-Map-Action': 'import-mission'},
+          body: (await file.text()).replace(/^\uFEFF/, '')
+        });
+        archived++;
+      } catch (error) {
+        failures++;
+      }
+    }
+    await loadSharedMissions();
+    if (archived || failures) show('history-status', `${archived} file archiviati su HP · ${failures} importazioni non riuscite.`);
+  }
+
+  for (const id of ['pc-files', 'pc-folder']) {
+    $(id).onchange = async event => {
+      const files = Array.from(event.target.files);
+      event.target.value = '';
+      if (shared) {
+        $('pc-files').disabled = $('pc-folder').disabled = true;
+        try { await importSharedFiles(files); }
+        finally { $('pc-files').disabled = $('pc-folder').disabled = false; }
+      } else await addPcFiles(files);
+    };
+  }
   $('fence-file').onchange = async event => {
     const file = event.target.files[0];
     if (!file) return;
@@ -447,7 +565,10 @@
     importedFence = null;
     fenceOverride = false;
     $('fence-file').value = '';
-    readSelectedFence();
+    if (shared) {
+      applyFence(null, 'Caricamento dei geofence dall’HP…');
+      loadSharedFences({ openSelected: true });
+    } else readSelectedFence();
   };
   $('fence-draw').onclick = () => {
     if (!ensureMap() || !geoMap.pm) return show('fence-status', 'Disegno non disponibile: importa un GeoJSON.');
@@ -470,15 +591,39 @@
     else show('map-status', 'Seleziona prima una traccia con coordinate GPS.');
   };
   $('refresh-fences').onclick = () => {
+    if (shared) return loadSharedFences();
     if (!send({type: 'geofence_list'})) connect();
   };
   $('open-rover-fence').onclick = () => {
+    if (shared) return openSharedFence();
     const filename = $('saved-fences').value;
     if (!filename) return show('fence-save-status', 'Seleziona un file geofence dal Rover.');
     if (!send({type: 'geofence_read', filename})) show('fence-save-status', 'Rover non connesso.');
   };
-  $('save-rover-fence').onclick = () => {
+  $('save-rover-fence').onclick = async () => {
     if (!fence) return;
+    if (shared) {
+      const button = $('save-rover-fence');
+      button.disabled = true;
+      try {
+        const feature = normalizeFence(fence);
+        feature.properties = { name: $('fence-name').value.trim() || 'Geofence', replay_id: crypto.randomUUID() };
+        const { revision, collection } = await readHub(perimeterUrl);
+        collection.features.push(feature);
+        await readHub(perimeterUrl, {
+          method: 'PUT', headers: {'Content-Type': 'application/json', 'X-Map-Action': 'save-perimeters'},
+          body: JSON.stringify({ revision, collection })
+        });
+        await loadSharedFences();
+        $('saved-fences').value = feature.properties.replay_id;
+        show('fence-save-status', 'Nuovo geofence salvato su HP.');
+      } catch (error) {
+        show('fence-save-status', 'Salvataggio su HP non riuscito: ' + error.message);
+      } finally {
+        refreshReady();
+      }
+      return;
+    }
     if (!send({type: 'geofence_save', name: $('fence-name').value.trim() || 'Geofence', geofence: fence})) {
       show('fence-save-status', 'Rover non connesso.');
     } else show('fence-save-status', 'Salvataggio sul Rover in corso…');
@@ -512,7 +657,45 @@
       if (error.name !== 'AbortError') show('fence-save-status', `Salvataggio sul PC non riuscito: ${error.message}`);
     }
   };
-  $('load').onclick = () => {
+  $('load').onclick = async () => {
+    if (shared) {
+      const item = archivedMissions.find(entry => missionUrl(entry) === $('history').value);
+      if (!item || !fence || !selectedTrace || validating) return;
+      const previousTrace = selectedTrace;
+      const previousFence = fence;
+      validating = true;
+      $('load').disabled = true;
+      show('message', 'Validazione con il Rover in corso…');
+      for (const id of ['active-mission', 'reason', 'heading', 'cross', 'clearance', 'goal', 'curvature', 'target']) show(id, null);
+      try {
+        const data = await readHub(archiveUrl + '/validate', {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-Map-Action': 'validate-replay'},
+          body: JSON.stringify({ device_id: item.device_id, filename: item.filename, geofence: previousFence })
+        });
+        if (previousTrace !== selectedTrace || previousFence !== fence) {
+          show('message', 'Traccia o geofence cambiati. Avvia una nuova validazione.');
+          return;
+        }
+        show('message', data.ok ? `Geometria validata · ${data.points_count} punti · ${data.length_m} m` : data.detail);
+        const preview = data.preview;
+        if (data.ok && preview) {
+          show('active-mission', item.filename);
+          show('reason', preview.reason || '—');
+          show('heading', preview.heading_source || '—');
+          show('cross', meters(preview.cross_track_error_m));
+          show('clearance', meters(preview.boundary_clearance_m));
+          show('goal', meters(preview.goal_distance_m));
+          show('curvature', preview.curvature_1pm == null ? '—' : `${preview.curvature_1pm} 1/m`);
+          show('target', preview.target ? `${preview.target.x_east_m} m est, ${preview.target.y_north_m} m nord` : '—');
+        }
+      } catch (error) {
+        show('message', 'Validazione non riuscita. Verifica che il Rover sia acceso e raggiungibile.');
+      } finally {
+        validating = false;
+        refreshReady();
+      }
+      return;
+    }
     readSelectedFence();
     if (!selectedTrace || !fence || ws?.readyState !== WebSocket.OPEN) return;
     const message = {type: 'replay_load', filename: selectedTrace.filename, geofence: fence};
@@ -537,6 +720,24 @@
     if (['terminator_zones_geojson', 'terminator_selected_geofence_id'].includes(event.key)) readSelectedFence();
   });
   ensureMap();
-  readSelectedFence();
-  connect();
+  if (shared) {
+    for (const id of ['replay-rover-connect', 'save-pc-fence', 'unload']) $(id).hidden = true;
+    $('replay-archive').hidden = false;
+    $('replay-teleop').hidden = !config.roverOrigin;
+    if (config.roverOrigin) $('replay-teleop').href = new URL('/autopilota.html', config.roverOrigin).href;
+    show('replay-mode', 'Consulta le tracce e prepara i geofence sull’HP. La validazione usa la posizione attuale del Rover e lascia la guida sotto controllo manuale.');
+    show('replay-import-label', 'Importa tracce JSON nell’archivio HP');
+    show('replay-import-note', 'I file selezionati vengono salvati su HP e rimangono disponibili dopo aver chiuso la pagina.');
+    show('refresh', 'Aggiorna archivio HP');
+    show('load', 'Valida con la posizione attuale del Rover');
+    show('use-map-fence', 'Carica un’area della Mappa Live');
+    show('save-rover-fence', 'Salva come nuovo geofence su HP');
+    show('fence-save-status', 'Il geofence viene aggiunto ai perimetri condivisi della Mappa Live.');
+    show('replay-fence-label', 'Geofence salvati su HP');
+    loadSharedMissions();
+    loadSharedFences({ openSelected: true });
+  } else {
+    readSelectedFence();
+    connect();
+  }
 })();
