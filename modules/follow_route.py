@@ -26,8 +26,10 @@ PERIOD_S = 0.2
 HOLD_TIMEOUT_S = 0.8
 READY_TIMEOUT_S = 120.0
 MAX_RUN_S = 240.0
-MAX_APPROACH_M = 25.0
 MAX_APPROACH_RUN_S = 360.0
+STRAIGHT_ALIGNMENT_DEG = 45
+STRAIGHT_ENTRY_RADIUS_M = 3.0
+ENTRY_RADII_M = (0.1, 0.2, 0.5, STRAIGHT_ENTRY_RADIUS_M)
 
 
 class RouteStop(Exception):
@@ -38,15 +40,17 @@ def angle_delta(degrees):
     return (degrees + 180) % 360 - 180
 
 
-def heading_reference(mission):
-    """Estimate ENU yaw offset from sustained forward motion in a saved FIX trace."""
+def heading_reference(mission, *, include_reverse=False):
+    """Collect FIX courses and IMU yaw samples for an initial heading estimate."""
     points = mission.get("points")
     if not isinstance(points, list) or len(points) < 5 or any(not isinstance(p, dict) for p in points):
         raise ValueError("Traccia di riferimento priva di campioni validi")
     offsets = []
     for a, b, c, d, e in zip(points, points[1:], points[2:], points[3:], points[4:]):
         pwm = c.get("motor_left_output_pct", 0)
-        if pwm < 30 or any(p.get("rtk_status") != "FIX" or p.get("dry_run")
+        if (pwm < 30 and not (include_reverse and pwm <= -30)):
+            continue
+        if any(p.get("rtk_status") != "FIX" or p.get("dry_run")
                            or p.get("motor_left_output_pct") != pwm
                            or p.get("motor_right_output_pct") != pwm for p in (a, b, c, d, e)):
             continue
@@ -54,12 +58,15 @@ def heading_reference(mission):
             continue
         dx, dy = latlon_to_local_xy(e["lat"], e["lon"], a["lat"], a["lon"])
         if math.hypot(dx, dy) >= 0.6:
-            offsets.append((math.degrees(math.atan2(dy, dx)), _finite(c["imu_yaw_deg"], "yaw registrato")))
+            course = math.degrees(math.atan2(dy, dx))
+            if pwm < 0:
+                course = angle_delta(course + 180)
+            offsets.append((course, _finite(c["imu_yaw_deg"], "yaw registrato")))
     last = points[-1]
     if (len(offsets) < 4 or last.get("rtk_status") != "FIX"
             or last.get("motor_left_output_pct") != 0 or last.get("motor_right_output_pct") != 0
             or not 0 <= _finite(last.get("imu_age_seconds"), "eta IMU finale") <= 0.5):
-        raise ValueError("La traccia di riferimento richiede marcia avanti stabile e un punto finale fermo con FIX")
+        raise ValueError("La traccia di riferimento richiede marcia rettilinea stabile e un punto finale fermo con FIX")
     return offsets, last
 
 
@@ -82,7 +89,7 @@ def approach_path(start, yaw, goal, goal_yaw, clearance, margin):
                                 for a, p, q, d in zip(start, b, c, goal)))
         lengths = [math.dist(a, b) for a, b in zip(points, points[1:])]
         length = sum(lengths)
-        if length > 35 or best is not None and length >= best[0] or min(lengths) < 0.01:
+        if (best is not None and length >= best[0]) or min(lengths) < 0.01:
             continue
         for i, (a, b, c) in enumerate(zip(points, points[1:], points[2:])):
             cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
@@ -98,8 +105,23 @@ def approach_path(start, yaw, goal, goal_yaw, clearance, margin):
     return best
 
 
+def straight_approach(start, goal, departure_deg, arrival_deg, clearance, margin):
+    """Validate a straight connector from an already aligned Rover."""
+    dx, dy = goal[0] - start[0], goal[1] - start[1]
+    course = math.degrees(math.atan2(dy, dx))
+    if any(abs(angle_delta(heading - course)) > STRAIGHT_ALIGNMENT_DEG for heading in (departure_deg, arrival_deg)):
+        raise RouteStop("Allinea il Rover con il raccordo e con la direzione iniziale della traccia")
+    length = math.hypot(dx, dy)
+    segments = min(2048, max(1, math.ceil(length / 0.12)))
+    points = [(start[0] + dx * i / segments, start[1] + dy * i / segments)
+              for i in range(segments)] + [goal]
+    if any(clearance(point) < margin + length / (2 * segments) for point in points):
+        raise RouteStop("Il raccordo rettilineo non rispetta il margine del geofence")
+    return length, points
+
+
 class RoverFollower:
-    def __init__(self, route, profile, *, approach_reference=None):
+    def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None):
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
         if profile.get("wheels_verified") is not True:
@@ -109,6 +131,8 @@ class RoverFollower:
         self.route = route
         self.mission_route = route
         self.approach_reference = approach_reference
+        self.straight = straight
+        self.entry_radius = entry_radius if entry_radius is not None else (STRAIGHT_ENTRY_RADIUS_M if straight else 0.5)
         self.approaching = False
         self.approach_heading_fix = None
         self.yaw_sign = _finite(profile.get("imu_yaw_sign"), "verso IMU")
@@ -159,13 +183,16 @@ class RoverFollower:
             if any(abs(angle_delta(math.degrees(item) - offset)) > 10 for item in offsets):
                 raise RouteStop("Direzione GNSS e yaw incoerenti nella registrazione di riferimento")
             actual_heading = self.yaw_sign * yaw + offset
-            if distance > 0.5:
-                if distance > MAX_APPROACH_M:
-                    raise RouteStop(f"Partenza a oltre {MAX_APPROACH_M:g} m dal rover")
-                length, path = approach_path(
-                    pose, math.radians(actual_heading), start, math.radians(heading),
-                    self.route.boundary_clearance, self.clearance,
-                )
+            if distance > self.entry_radius:
+                if self.straight:
+                    length, path = straight_approach(
+                        pose, start, actual_heading, heading, self.route.boundary_clearance, self.clearance,
+                    )
+                else:
+                    length, path = approach_path(
+                        pose, math.radians(actual_heading), start, math.radians(heading),
+                        self.route.boundary_clearance, self.clearance,
+                    )
                 deadline = self.run_seconds + 20 + 1.25 * length / self.cruise
                 if deadline > MAX_APPROACH_RUN_S:
                     raise RouteStop("Raccordo e missione superano il tempo massimo")
@@ -174,7 +201,7 @@ class RoverFollower:
                 self.route.length_m = length
                 self.approaching = True
                 self.run_seconds = deadline
-            elif abs(angle_delta(actual_heading - heading)) > 35:
+            elif abs(angle_delta(actual_heading - heading)) > (STRAIGHT_ALIGNMENT_DEG if self.straight else 35):
                 raise RouteStop("Rover vicino alla partenza ma orientato fuori dalla traccia")
         elif distance > 0.5:
             raise RouteStop("Posiziona il rover entro 0,5 m dalla partenza")
@@ -188,6 +215,8 @@ class RoverFollower:
             imu_yaw_deg=imu["yaw"], imu_age_seconds=now - imu["last_update"],
             imu_yaw_offset_deg=offset, imu_yaw_sign=self.yaw_sign,
             rtcm_age_seconds=rtcm["age_seconds"], rtcm_connected=rtcm["connected"],
+            goal_radius_m=self.entry_radius if self.approaching else 0.5,
+            entry_extension_m=self.entry_radius if self.straight and not self.approaching else 0,
         )
         if not result["ready"]:
             raise RouteStop(result["reason"])
@@ -205,6 +234,12 @@ class RoverFollower:
         except RouteStop as exc:
             if not self.approaching or str(exc) != "Meta raggiunta":
                 raise
+            if self.straight:
+                a, b = self.route.path[0], self.route.path[-1]
+                course = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+                yaw = self.yaw_offset + self.yaw_sign * imu["yaw"]
+                if abs(angle_delta(yaw - course)) > STRAIGHT_ALIGNMENT_DEG:
+                    raise RouteStop("Rover non allineato all'ingresso in traccia")
             self.route = self.mission_route
             self.approaching = False
             result = self._guidance(gps, imu, rtcm, now, self.yaw_offset)
@@ -362,6 +397,11 @@ def main():
     parser.add_argument("--mission", default=MISSION, help="Nome del JSON nella cartella missions.")
     parser.add_argument("--until-sample", type=int, help="Termina il percorso al sample_index indicato.")
     parser.add_argument("--approach-reference", help="Traccia FIX con marcia avanti e posa finale ancora attuale.")
+    parser.add_argument("--reference-includes-reverse", action="store_true",
+                        help="Usa anche la marcia indietro per stimare il muso dalla traccia FIX.")
+    parser.add_argument("--straight-approach", action="store_true", help="Usa solo un raccordo in linea retta.")
+    parser.add_argument("--entry-radius", type=float, choices=ENTRY_RADII_M,
+                        help="Raggio di ingresso in traccia in metri.")
     parser.add_argument("--profile", type=Path, help="Profilo locale misurato. Senza profilo verifica soltanto la geometria.")
     parser.add_argument("--log", type=Path, default=Path("replay_run.jsonl"))
     args = parser.parse_args()
@@ -380,12 +420,18 @@ def main():
         route = RouteReplay(mission, fence)
         print(f"{args.mission}: {len(route.path)} punti, {route.length_m:.2f} m nel geofence")
         reference = None
+        if args.straight_approach and not args.approach_reference:
+            raise ValueError("Il raccordo rettilineo richiede --approach-reference")
         if args.approach_reference:
-            reference = heading_reference(load_mission(ROOT / "missions", args.approach_reference))
+            reference = heading_reference(
+                load_mission(ROOT / "missions", args.approach_reference),
+                include_reverse=args.reference_includes_reverse,
+            )
         if args.profile is None:
             return 0
         profile = json.loads(args.profile.read_text(encoding="utf-8-sig"))
-        follower = RoverFollower(route, profile, approach_reference=reference)
+        follower = RoverFollower(route, profile, approach_reference=reference,
+                                 straight=args.straight_approach, entry_radius=args.entry_radius)
         # Keep the browser server and this process from sharing serial/GPIO ownership.
         # Stop the server first. GPIO claim failure also aborts before issuing motion.
         with args.log.open("x", encoding="utf-8", buffering=1) as stream:

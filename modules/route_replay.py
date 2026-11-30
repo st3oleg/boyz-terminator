@@ -143,7 +143,8 @@ class RouteReplay:
     def guidance(self, *, lat, lon, rtk_status, fix_timestamp, now, imu_yaw_deg=None,
                 imu_age_seconds=None, imu_yaw_sign=None, imu_yaw_offset_deg=None,
                 rtcm_age_seconds=None, rtcm_connected=False,
-                speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None):
+                speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None,
+                goal_radius_m=0.5, measured_heading_deg=None, entry_extension_m=0):
         """Calculate the target after checking the pose and the route geometry."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
@@ -165,7 +166,10 @@ class RouteReplay:
             result["reason"] = "Posizione o correzioni RTCM obsolete"
             return result
         try:
-            if (speed_kmh is not None and _finite(speed_kmh, "velocita GNSS") >= 1.8
+            if measured_heading_deg is not None:
+                yaw = math.radians(90 - _finite(measured_heading_deg, "orientamento GNSS misurato"))
+                result["heading_source"] = "Misura GNSS di calibrazione"
+            elif (speed_kmh is not None and _finite(speed_kmh, "velocita GNSS") >= 1.8
                     and course_age_seconds is not None
                     and 0 <= _finite(course_age_seconds, "eta course GNSS") <= 1.5):
                 yaw = math.radians(90.0 - _finite(course_over_ground_deg, "course GNSS"))
@@ -190,13 +194,20 @@ class RouteReplay:
             result["reason"] = "Rover fuori geofence o troppo vicino al bordo"
             return result
         cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
+        start = self.path[0]
+        if entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m:
+            ahead = next((point for point in self.path[1:] if math.dist(start, point) >= 0.5), None)
+            if ahead is not None:
+                length = math.dist(start, ahead)
+                behind = tuple(a - (b - a) * entry_extension_m / length for a, b in zip(start, ahead))
+                cross = min(cross, _distance_to_segment(pose, behind, start))
         result["cross_track_error_m"] = round(cross, 3)
         if cross > 0.8:
             result["reason"] = "Errore laterale oltre 0,8 m"
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)
-        if goal <= 0.5:
+        if goal <= goal_radius_m:
             result["reason"] = "Meta raggiunta"
             return result
         try:

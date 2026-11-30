@@ -13,6 +13,7 @@ import sys
 import os
 import glob
 import math
+from copy import copy
 import hmac
 import json
 from uuid import uuid4
@@ -42,7 +43,10 @@ from modules.hub_outbox import OutboxFull
 from modules.hub_reporter import HubReporter
 from modules.motor import MotorDriver
 from modules.mission_archive import mission_body, persist_mission
-from modules.route_replay import RouteReplay, load_mission, list_mission_history
+from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
+from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
+                                  RouteStop, angle_delta, straight_approach)
+from modules.pure_pursuit import latlon_to_local_xy
 from modules.geofence_store import save_geofence, load_geofence, list_geofences, normalize_geofence
 from modules.csi_camera import CSICamera
 from modules.camera_presets import CAMERA_IMAGE_PRESETS, fit_control_to_range, current_control_value
@@ -437,7 +441,7 @@ async def handle_map_telemetry(request):
     return web.json_response(sample, headers={"Cache-Control": "no-store"})
 
 
-def preview_replay_pose(route, g_data, i_data):
+def preview_replay_pose(route, g_data, i_data, **options):
     rtcm_state = rtcm_client.snapshot()
     return route.preview(
         lat=g_data["lat"], lon=g_data["lon"],
@@ -451,6 +455,7 @@ def preview_replay_pose(route, g_data, i_data):
         speed_kmh=g_data.get("speed_kmh"),
         course_over_ground_deg=g_data.get("heading"),
         course_age_seconds=(time.time() - g_data["course_update"] if g_data.get("course_update") else None),
+        **options,
     )
 
 
@@ -458,10 +463,60 @@ def validate_replay_snapshot(data):
     if not isinstance(data, dict) or not isinstance(data.get("mission"), dict):
         raise ValueError("Missione non valida")
     candidate = RouteReplay(data["mission"], normalize_geofence(data.get("geofence")))
-    return {
-        "ok": True, "points_count": len(candidate.path), "length_m": round(candidate.length_m, 2),
-        "preview": preview_replay_pose(candidate, gps.get_data(), imu.get_data()),
-    }
+    g_data, i_data = gps.get_data(), imu.get_data()
+    result = {"ok": True, "points_count": len(candidate.path), "length_m": round(candidate.length_m, 2)}
+    calibration = data.get("calibration")
+    if calibration is None:
+        return {**result, "preview": preview_replay_pose(candidate, g_data, i_data)}
+
+    result["preview"] = preview_replay_pose(candidate, g_data, i_data)
+    try:
+        radius = _finite(data.get("entry_radius_m", STRAIGHT_ENTRY_RADIUS_M), "tolleranza di ingresso")
+        if radius not in ENTRY_RADII_M or not isinstance(calibration, dict):
+            raise ValueError("Calibrazione o tolleranza non valida")
+        heading = _finite(calibration.get("heading_deg"), "orientamento")
+        lat = _finite(calibration.get("lat"), "latitudine calibrazione")
+        lon = _finite(calibration.get("lon"), "longitudine calibrazione")
+        stamp = _finite(calibration.get("fix_timestamp"), "ora calibrazione")
+        if not 0 <= heading < 360 or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("Coordinate o orientamento non validi")
+        if (g_data.get("rtk_status") != "FIX"
+                or not 0 <= time.time() - _finite(g_data.get("last_update"), "ora del FIX") <= 1.5):
+            raise ValueError("Serve un RTK FIX attuale")
+        current_lat, current_lon = _finite(g_data.get("lat"), "latitudine"), _finite(g_data.get("lon"), "longitudine")
+        if not 0 <= g_data["last_update"] - stamp <= 120 or math.hypot(
+            *latlon_to_local_xy(current_lat, current_lon, lat, lon)
+        ) > 0.5:
+            raise ValueError("Posa cambiata o calibrazione scaduta. Ripeti la misura.")
+
+        pose = latlon_to_local_xy(current_lat, current_lon, candidate.origin_lat, candidate.origin_lon)
+        start = candidate.path[0]
+        ahead = next((point for point in candidate.path[1:] if math.dist(start, point) >= 0.5), None)
+        if ahead is None:
+            raise ValueError("Direzione iniziale della traccia indisponibile")
+        arrival = math.degrees(math.atan2(ahead[1] - start[1], ahead[0] - start[0]))
+        distance = math.dist(pose, start)
+        radius_label = f"{radius:g} m" if radius >= 1 else f"{radius * 100:g} cm"
+        if distance > radius:
+            _, points = straight_approach(pose, start, 90 - heading, arrival,
+                                          candidate.boundary_clearance, candidate.margin_m)
+            connector = copy(candidate)
+            connector.path = points
+            result["preview"] = preview_replay_pose(connector, g_data, i_data,
+                                                    measured_heading_deg=heading, goal_radius_m=radius)
+            result["approach"] = {
+                "segment": [[current_lat, current_lon], [candidate.origin_lat, candidate.origin_lon]],
+                "reason": f"Raccordo rettilineo di {distance:.2f} m · ingresso entro {radius_label}",
+            }
+        else:
+            if abs(angle_delta(90 - heading - arrival)) > STRAIGHT_ALIGNMENT_DEG:
+                raise ValueError("Rover entro la tolleranza ma non allineato al primo tratto")
+            result["preview"] = preview_replay_pose(candidate, g_data, i_data, measured_heading_deg=heading,
+                                                    entry_extension_m=radius)
+            result["approach"] = {"reason": f"Rover entro {radius_label} dalla partenza"}
+    except (RouteStop, ValueError) as exc:
+        result["approach"] = {"reason": str(exc)}
+    return result
 
 
 async def handle_replay_validation(request):

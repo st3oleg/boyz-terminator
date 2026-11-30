@@ -48,6 +48,36 @@ Il loop del server aggiorna l'anteprima a 5 Hz. Rifiuta posizione senza FIX o pi
 
 I limiti numerici dell'anteprima sono valori iniziali conservativi per individuare dati incoerenti: non sono ancora soglie validate per questo telaio o questo vigneto.
 
+L'operatore ha indicato un prato libero di circa un ettaro per il collaudo, con
+funghi di stacco batteria, E-STOP fisici e virtuali e watchdog. La disponibilità
+dell'area di prova è acquisita. Il Rover è attualmente fuori servizio e le
+verifiche fisiche sono rimandate al suo ripristino.
+
+Il raccordo con una posa di riferimento valida non ha un raggio massimo di
+partenza prefissato. Il controllore verifica la percorribilità secondo geofence,
+curvatura e tempo disponibile. La partenza con allineamento manuale resta una
+modalità distinta per quando il Rover è già in testa alla traccia.
+
+Per una registrazione FIX con tratti rettilinei in marcia indietro usare
+`--reference-includes-reverse` insieme a `--approach-reference`. Il calcolo
+converte la direzione dello spostamento all'indietro nella direzione del muso
+prima di confrontarla con lo yaw IMU.
+
+In Riproduzione sull'HP, il pannello **Calibra orientamento** misura la
+direzione GNSS durante dieci secondi di guida manuale in avanti. La stima è
+inviata al validatore del Rover con la tolleranza di ingresso scelta. Il
+validatore calcola il raccordo dalla posa live e lo mostra in anteprima se
+rispetta margine e allineamento. Una stima scaduta o una posizione cambiata
+di oltre mezzo metro richiede una nuova misura. L'avvio motori da browser
+resta disabilitato.
+
+Nel controllore da terminale, `--straight-approach` usa un raccordo rettilineo
+con `--approach-reference`. L'operatore allinea il Rover alla retta verso il
+primo punto e alla direzione iniziale della traccia, con una tolleranza di 45°.
+`--entry-radius` accetta 0,1, 0,2, 0,5 o 3 m. Il raggio si applica alla
+transizione dal raccordo alla traccia. Il raccordo rettilineo e Riproduzione
+usano 3 m come valore predefinito.
+
 ## Prima prova di Pure Pursuit
 
 Webots, l'anteprima del Rover e il controllore da terminale condividono `modules/pure_pursuit.py`, che calcola il punto da inseguire e la curvatura. Il controllore legge `GeofenceTOTALEprove.geojson`, interpola il profilo PWM e passa i comandi a `MotorDriver`. La missione predefinita è `avantiDritto1_sola_andata_1795443165.json` da 17,86 m. Per la prova attuale si seleziona `MappaComandoGiusta_1795443596.json` dal punto 1 al **46**, il più lontano dalla partenza, per **33,80 m**. L'andata viene percorsa in avanti. La corsa termina al punto 46.
