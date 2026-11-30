@@ -49,6 +49,7 @@ from modules.camera_presets import CAMERA_IMAGE_PRESETS, fit_control_to_range, c
 
 # Inizializzazione Hardware
 gps = GPSReader(port="/dev/ttyS0", baudrate=115200)
+SCATTER_STREAM_ID = uuid4().hex
 imu = IMUReader(port="/dev/ttyAMA4", baudrate=115200)
 motors = None
 video_processes = {}
@@ -414,6 +415,19 @@ def stop_all_motors():
 
 async def handle_health(request):
     return web.json_response({"status": "ready"}, headers={"Cache-Control": "no-store"})
+
+
+async def handle_scatter_samples(request):
+    cursor = request.query.get("after")
+    if cursor is not None and (not cursor.isascii() or not cursor.isdecimal() or len(cursor) > 15):
+        return web.json_response({"error": "invalid_cursor"}, status=400)
+    same_stream = request.query.get("stream") == SCATTER_STREAM_ID
+    after = int(cursor) if cursor is not None and same_stream else (0 if cursor is not None else None)
+    samples = gps.scatter_samples(after)
+    return web.json_response(
+        {"stream": SCATTER_STREAM_ID, "rtk_status": gps.get_data()["rtk_status"], "samples": samples},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def handle_map_telemetry(request):
@@ -1205,6 +1219,7 @@ app = web.Application()
 # Rotte Pagine Web
 app.router.add_get('/healthz', handle_health)
 app.router.add_get('/api/map/telemetry', handle_map_telemetry)
+app.router.add_get('/api/map/scatter', handle_scatter_samples)
 app.router.add_get('/', handle_index)
 app.router.add_get('/index.html', handle_index)
 app.router.add_get('/vigneto.html', handle_vigneto)

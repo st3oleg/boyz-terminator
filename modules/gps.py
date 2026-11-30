@@ -5,6 +5,7 @@ Interfaccia seriale: /dev/ttyS0
 Supporta parsing NMEA GGA/RMC con rilevamento stato RTK e coordinate decimali.
 """
 
+from collections import deque
 import threading
 import time
 import serial
@@ -24,6 +25,9 @@ class GPSReader:
 
         self.lock = threading.Lock()
         self.serial_write_lock = threading.Lock()
+        self._scatter_samples = deque(maxlen=900)
+        self._scatter_sequence = 0
+        self._scatter_second = None
         self.data = {
             "lat": 0.0,
             "lon": 0.0,
@@ -77,7 +81,21 @@ class GPSReader:
                 self.data["alt"] = round(alt, 2)
                 self.data["satellites"] = sats
                 self.data["rtk_status"] = rtk_status
-                self.data["last_update"] = time.time()
+                timestamp = time.time()
+                self.data["last_update"] = timestamp
+                # GGA UTC identifies the fix epoch even when serial delivery jitters.
+                fix_second = parts[1].split(".", 1)[0]
+                if (
+                    rtk_status != "NO FIX" and lat != 0.0 and lon != 0.0
+                    and abs(lat) <= 90 and abs(lon) <= 180
+                    and len(fix_second) == 6 and fix_second.isascii() and fix_second.isdigit()
+                    and fix_second != self._scatter_second
+                ):
+                    self._scatter_second = fix_second
+                    self._scatter_sequence += 1
+                    self._scatter_samples.append((
+                        self._scatter_sequence, time.monotonic(), timestamp, lat, lon, rtk_status
+                    ))
 
     def _parse_rmc(self, line: str):
         parts = line.split(',')
@@ -138,6 +156,19 @@ class GPSReader:
                 return self.ser.write(data) == len(data)
             except (serial.SerialException, OSError):
                 return False
+
+    def scatter_samples(self, after=None):
+        with self.lock:
+            if after is None:
+                rows = [self._scatter_samples[-1]] if self._scatter_samples else []
+            else:
+                rows = [row for row in self._scatter_samples if row[0] > after]
+        now = time.monotonic()
+        return [
+            {"sequence": sequence, "age_seconds": max(0.0, now - received),
+             "fix_timestamp": timestamp, "lat": lat, "lon": lon, "rtk_status": status}
+            for sequence, received, timestamp, lat, lon, status in rows
+        ]
 
     def get_data(self) -> dict:
         with self.lock:
