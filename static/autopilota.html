@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Terminator - Postazione FPV & Autopilota</title>
    
+    <script src="runtime-config.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script> tailwind.config = { darkMode: 'class', } </script>
    
@@ -167,7 +168,7 @@
     <!-- BARRA DI STATO SUPERIORE SINISTRA -->
     <div class="absolute top-3 left-3 z-30 flex items-center gap-2">
         <div class="hud-glass p-2 rounded-2xl flex items-center gap-2.5 text-xs font-mono">
-            <a href="index.html" class="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 hover:text-white transition flex items-center gap-1 text-[10px] font-bold" title="Torna all'Hub Mappa Live">
+            <a id="map-link" href="index.html" class="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 hover:text-white transition flex items-center gap-1 text-[10px] font-bold" title="Torna all'Hub Mappa Live">
                 ◀ Mappa
             </a>
             <a href="riproduzione.html" class="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-sky-300 hover:text-white transition text-[10px] font-bold" title="Verifica traccia e geofence">Riproduzione</a>
@@ -978,7 +979,21 @@
             if (tacticalMap && roverLastCoord) tacticalMap.setView(roverLastCoord, 19);
         }
 
+        function configureMapLink() {
+            const hubMapUrl = window.TERMINATOR_CONFIG?.hubMapUrl;
+            if (!hubMapUrl) return;
+            try {
+                const hub = new URL(hubMapUrl);
+                if (hub.protocol === 'https:' || hub.protocol === 'http:') {
+                    document.getElementById('map-link').href = new URL('/index.html', hub).href;
+                }
+            } catch (error) {
+                console.warn('Indirizzo della mappa HP non valido:', error);
+            }
+        }
+
         window.addEventListener('DOMContentLoaded', () => {
+            configureMapLink();
             initTacticalMap();
             initCameraImagePreset();
             connectWebSocket();

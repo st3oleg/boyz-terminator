@@ -4,7 +4,7 @@ window.TERMINATOR_CONFIG = window.TERMINATOR_CONFIG || {
     // Leave empty to use the same-host Rover WebSocket during local development.
     apiBaseUrl: "",
     // URL HTTPS dell'Hub su HP (Tailscale Serve).
-    hubMapUrl: "",
+    hubMapUrl: "https://stefano-hp-notebook.taildc6798.ts.net",
     // WebSocket Rover facoltativo per la copia PC quando apiBaseUrl non e' configurato.
     roverWsUrl: ""
 };
