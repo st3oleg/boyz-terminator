@@ -4,6 +4,7 @@ Description=Socket web del Rover Terminator su Tailscale
 
 [Socket]
 ListenStream=100.73.187.83:8080
+ListenStream=127.0.0.1:8080
 FreeBind=yes
 
 [Install]

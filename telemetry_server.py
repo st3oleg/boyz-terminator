@@ -18,11 +18,12 @@ import json
 from uuid import uuid4
 import asyncio
 import time
+from contextlib import ExitStack
 import subprocess
 import shutil
 import sqlite3
 import socket
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 import aiohttp
 from aiohttp import web
 
@@ -417,6 +418,8 @@ async def handle_health(request):
 
 async def handle_map_telemetry(request):
     sample = map_telemetry_snapshot()
+    timestamp = sample["fix_timestamp"]
+    sample["fix_age_seconds"] = max(0.0, time.time() - timestamp) if timestamp else None
     return web.json_response(sample, headers={"Cache-Control": "no-store"})
 
 
@@ -467,11 +470,11 @@ async def handle_index(request):
     return web.Response(text="File static/index.html non trovato!", status=404)
 
 
-async def handle_registrazioni(request):
-    file_path = os.path.join(STATIC_DIR, "registrazioni.html")
+async def handle_vigneto(request):
+    file_path = os.path.join(STATIC_DIR, "vigneto.html")
     if os.path.exists(file_path):
         return web.FileResponse(file_path)
-    return web.Response(text="File static/registrazioni.html non trovato!", status=404)
+    return web.Response(text="File static/vigneto.html non trovato!", status=404)
 
 
 async def handle_widgets(request):
@@ -546,6 +549,23 @@ async def handle_runtime_config(request):
 
 
 # --- GESTIONE COMANDI WEBSOCKET ---
+
+def hub_control_allowed(peer, origin, hub_endpoint):
+    if peer != "127.0.0.1" or not hub_endpoint:
+        return False
+    try:
+        url = urlsplit(hub_endpoint)
+    except ValueError:
+        return False
+    return bool(url.scheme == "https" and url.hostname and origin == f"https://{url.netloc}")
+
+
+async def hub_ws_handler(request):
+    hub_endpoint = os.environ.get("ROVER_HP_WEB_ORIGIN") or os.environ.get("ROVER_HUB_URL", "")
+    if not hub_control_allowed(request.remote, request.headers.get("Origin"), hub_endpoint):
+        raise web.HTTPForbidden()
+    return await ws_handler(request)
+
 
 async def ws_handler(request):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record
@@ -1187,7 +1207,8 @@ app.router.add_get('/healthz', handle_health)
 app.router.add_get('/api/map/telemetry', handle_map_telemetry)
 app.router.add_get('/', handle_index)
 app.router.add_get('/index.html', handle_index)
-app.router.add_get('/registrazioni.html', handle_registrazioni)
+app.router.add_get('/vigneto.html', handle_vigneto)
+app.router.add_get('/registrazioni.html', handle_vigneto)
 app.router.add_get('/impostazioni_widgets.html', handle_widgets)
 app.router.add_get('/autopilota.html', handle_autopilota)
 app.router.add_get('/riproduzione.html', handle_riproduzione)
@@ -1208,6 +1229,7 @@ app.router.add_get('/runtime-config.js', handle_runtime_config)
 
 # Rotta WebSocket
 app.router.add_get('/ws', ws_handler)
+app.router.add_get('/ws/hub', hub_ws_handler)
 
 # File statici
 if os.path.exists(STATIC_DIR):
@@ -1227,10 +1249,13 @@ if __name__ == '__main__':
     print("   Watchdog:           1.0s Fail-Safe")
     print("=" * 60 + "\n")
     if os.environ.get("LISTEN_PID") == str(os.getpid()):
-        if os.environ.get("LISTEN_FDS") != "1":
-            raise RuntimeError("Atteso un socket di ascolto da systemd")
-        with socket.socket(fileno=3) as listener:
-            os.set_inheritable(listener.fileno(), False)
-            web.run_app(app, sock=listener)
+        count = os.environ.get("LISTEN_FDS")
+        if count not in ("1", "2"):
+            raise RuntimeError("Attesi i socket di ascolto da systemd")
+        with ExitStack() as stack:
+            listeners = [stack.enter_context(socket.socket(fileno=fd)) for fd in range(3, 3 + int(count))]
+            for listener in listeners:
+                os.set_inheritable(listener.fileno(), False)
+            web.run_app(app, sock=listeners)
     else:
         web.run_app(app, host='0.0.0.0', port=8080)

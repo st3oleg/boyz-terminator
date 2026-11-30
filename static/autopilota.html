@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Terminator - Postazione FPV & Autopilota</title>
+    <title>Autopilota · Terminator</title>
    
     <script src="runtime-config.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
@@ -169,7 +169,7 @@
     <div class="absolute top-3 left-3 z-30 flex items-center gap-2">
         <div class="hud-glass p-2 rounded-2xl flex items-center gap-2.5 text-xs font-mono">
             <a id="map-link" href="index.html" class="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 hover:text-white transition flex items-center gap-1 text-[10px] font-bold" title="Torna all'Hub Mappa Live">
-                ◀ Mappa
+                ◀ Mappa Live
             </a>
             <a href="riproduzione.html" class="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-sky-300 hover:text-white transition text-[10px] font-bold" title="Verifica traccia e geofence">Riproduzione</a>
             <div class="h-4 w-[1px] bg-slate-700"></div>
@@ -391,10 +391,12 @@
         };
         const CAMERA_PRESET_KEYS = ["night_plus", "night", "balanced", "daylight", "sunlight"];
         const CAMERA_PRESET_LABELS = ["Notturno+", "Notturno", "Bilanciato", "Diurno", "Sole forte"];
+        const config = window.TERMINATOR_CONFIG || {};
         const cameraHostOverride = new URLSearchParams(window.location.search).get('cameraHost');
         const CAMERA_HOST = cameraHostOverride || window.location.hostname;
 
         function cameraUrl(key, endpoint) {
+            if (config.sharedMap) return new URL(`/video/${key}/${endpoint}`, config.roverHttpsOrigin).href;
             if (key === 'csi') {
                 const origin = cameraHostOverride ? `http://${CAMERA_HOST}:8080` : '';
                 return `${origin}/camera/csi/${endpoint}`;
@@ -478,6 +480,7 @@
 
         // --- AVVIO STREAMING VIDEO ---
         function initVideoStream() {
+            if (config.sharedMap && !config.roverHttpsOrigin) return;
             const fpvVideo = document.getElementById('fpv-video');
             const placeholder = document.getElementById('video-placeholder');
             fpvVideo.src = `${cameraUrl(currentMainCam, 'stream')}?t=${Date.now()}`;
@@ -486,6 +489,7 @@
         }
 
         function onStreamError() {
+            if (config.sharedMap && !config.roverHttpsOrigin) return;
             const fpvVideo = document.getElementById('fpv-video');
             const placeholder = document.getElementById('video-placeholder');
             fpvVideo.classList.add('hidden');
@@ -499,7 +503,9 @@
         function connectWebSocket() {
             const loc = window.location;
             const wsProtocol = loc.protocol === "https:" ? "wss://" : "ws://";
-            const wsUrl = `${wsProtocol}${loc.host}/ws`;
+            const wsUrl = config.sharedMap
+                ? new URL('/ws', config.roverHttpsOrigin.replace(/^https:/, 'wss:')).href
+                : `${wsProtocol}${loc.host}/ws`;
 
             const dot = document.getElementById('conn-dot');
             const statusTxt = document.getElementById('conn-status');
@@ -984,7 +990,7 @@
         }
 
         function configureMapLink() {
-            const hubMapUrl = window.TERMINATOR_CONFIG?.hubMapUrl;
+            const hubMapUrl = config.hubMapUrl;
             if (!hubMapUrl) return;
             try {
                 const hub = new URL(hubMapUrl);
@@ -997,9 +1003,17 @@
         }
 
         window.addEventListener('DOMContentLoaded', () => {
+            if (config.sharedMap && config.hubWebOrigin && location.origin !== config.hubWebOrigin) {
+                location.replace(new URL('/autopilota.html', config.hubWebOrigin).href);
+                return;
+            }
             configureMapLink();
             initTacticalMap();
             initCameraImagePreset();
+            if (config.sharedMap && !config.roverHttpsOrigin) {
+                document.getElementById('conn-status').innerText = 'HTTPS ROVER NON CONFIGURATO';
+                return;
+            }
             connectWebSocket();
         });
     </script>
