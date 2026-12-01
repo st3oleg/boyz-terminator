@@ -50,6 +50,17 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(result["curvature_1pm"], 0.0)
         self.assertNotIn("motor_left_pct", result)
 
+    def test_edited_waypoint_does_not_require_or_claim_a_recorded_fix(self):
+        edited = mission()
+        edited["points"].insert(1, {"lat": ORIGIN_LAT, "lon": ORIGIN_LON + 0.00002, "kind": "waypoint"})
+        with self.assertRaisesRegex(ValueError, "non ha RTK FIX"):
+            RouteReplay(edited, fence())
+        edited["path_kind"] = "edited"
+        self.assertEqual(len(RouteReplay(edited, fence()).path), 3)
+        edited["points"][1]["rtk_status"] = "FIX"
+        with self.assertRaisesRegex(ValueError, "dati di acquisizione"):
+            RouteReplay(edited, fence())
+
     def test_bad_fix_and_stale_fix_block(self):
         self.assertIn("FIX", self.route.preview(**(self.live | {"rtk_status": "FLOAT"}))["reason"])
         self.assertIn("obsolete", self.route.preview(**(self.live | {"fix_timestamp": 7}))["reason"])
@@ -192,6 +203,61 @@ class ActuationTests(unittest.TestCase):
     def test_route_steers_and_stops_at_goal(self):
         commands = self.drive("Meta raggiunta")
         self.assertTrue(any(l != r for l, r in commands))
+
+    def test_loop_progress_keeps_the_finish_inactive_until_return(self):
+        radius = 3
+        samples = 480
+
+        def point(index):
+            angle = 2 * math.pi * index / samples
+            x, y = radius * math.sin(angle), radius * (1 - math.cos(angle))
+            lat = ORIGIN_LAT + math.degrees(y / EARTH_RADIUS_M)
+            lon = ORIGIN_LON + math.degrees(x / (EARTH_RADIUS_M * math.cos(math.radians(lat))))
+            return lat, lon, math.degrees(angle)
+
+        points = []
+        for index in range(0, samples + 1, 8):
+            lat, lon, _ = point(index)
+            points.append({"lat": lat, "lon": lon, "rtk_status": "FIX", "timestamp": index})
+        loop_fence = fence()
+        for coordinate in loop_fence["coordinates"][0]:
+            if coordinate[1] > ORIGIN_LAT:
+                coordinate[1] += 0.00005
+            if coordinate[0] < ORIGIN_LON:
+                coordinate[0] -= 0.00005
+        route = RouteReplay({"points": points}, loop_fence)
+        anchor = {**points[0], "imu_yaw_deg": 0}
+        follower = RoverFollower(route, self.profile, approach_reference=([(0, 0)], anchor),
+                                 straight=True, entry_radius=5, allow_loop=True)
+
+        def snapshot(index):
+            lat, lon, yaw = point(index)
+            now = 100 + index * 0.2
+            return ({"lat": lat, "lon": lon, "rtk_status": "FIX", "last_update": now},
+                    {"last_update": now, "yaw": yaw},
+                    {"connected": True, "age_seconds": 0.1}, now)
+
+        gps, imu, rtcm, now = snapshot(0)
+        gps["lon"] -= math.degrees(4.0 / (EARTH_RADIUS_M * math.cos(math.radians(gps["lat"]))))
+        follower.approach_reference = ([(0, 0)], {**gps, "imu_yaw_deg": 0})
+        self.assertTrue(follower.align(gps, imu, rtcm, now)["ready"])
+        self.assertFalse(follower.approaching)
+
+        follower.approach_reference = ([(0, 0)], anchor)
+        initial = follower.align(*snapshot(0))
+        self.assertEqual(follower.entry_radius, 5)
+        self.assertGreater(initial["remaining_route_m"], 18)
+        self.assertEqual(initial["goal_distance_m"], 0)
+        for index in range(samples + 1):
+            try:
+                command, _ = follower.step(*snapshot(index), index * 0.2, 0.2)
+            except RouteStop as exc:
+                self.assertEqual(str(exc), "Meta raggiunta")
+                self.assertGreater(index, samples * 0.95)
+                break
+            self.assertTrue(all(value >= 0 for value in command))
+        else:
+            self.fail("Il giro deve terminare al ritorno verso la meta")
 
     def test_loss_of_fix_or_operator_hold_stops_motion(self):
         self.drive("RTK FIX assente", fault="fix")

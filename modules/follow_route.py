@@ -16,7 +16,7 @@ import time
 
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
-from modules.route_replay import MotorCalibration, RouteReplay, _finite, load_mission
+from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, _finite, load_mission
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,7 +121,8 @@ def straight_approach(start, goal, departure_deg, arrival_deg, clearance, margin
 
 
 class RoverFollower:
-    def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None):
+    def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None,
+                 allow_loop=False):
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
         if profile.get("wheels_verified") is not True:
@@ -133,6 +134,8 @@ class RoverFollower:
         self.approach_reference = approach_reference
         self.straight = straight
         self.entry_radius = entry_radius if entry_radius is not None else (STRAIGHT_ENTRY_RADIUS_M if straight else 0.5)
+        self.loop = allow_loop and math.dist(route.path[0], route.path[-1]) < 2.0
+        self.ordered = None
         self.approaching = False
         self.approach_heading_fix = None
         self.yaw_sign = _finite(profile.get("imu_yaw_sign"), "verso IMU")
@@ -162,21 +165,29 @@ class RoverFollower:
     def _position(self, gps):
         return latlon_to_local_xy(gps["lat"], gps["lon"], self.route.origin_lat, self.route.origin_lon)
 
+    def reference_pose_delta(self, gps, imu):
+        _, anchor = self.approach_reference
+        drift = math.dist(self._position(gps), self._position(anchor))
+        turn = abs(angle_delta(imu["yaw"] - anchor["imu_yaw_deg"]))
+        return drift, turn
+
     def align(self, gps, imu, rtcm, now):
         """Anchor live IMU yaw to the departure direction after manual alignment."""
+        self.ordered = OrderedRoute(self.mission_route.path) if self.loop else None
         start = self.route.path[0]
         pose = self._position(gps)
         distance = math.dist(pose, start)
         ahead = next((point for point in self.route.path[1:] if math.dist(start, point) >= 0.5), None)
-        if ahead is None or self.route.length_m < 2.0 or math.dist(start, self.route.path[-1]) < 2.0:
+        if (ahead is None or self.route.length_m < 2.0
+                or not self.loop and math.dist(start, self.route.path[-1]) < 2.0):
             raise RouteStop("La prima prova richiede un percorso aperto in avanti")
         heading = math.degrees(math.atan2(ahead[1] - start[1], ahead[0] - start[0]))
         yaw = _finite(imu.get("yaw"), "yaw iniziale")
         offset = heading - self.yaw_sign * yaw
         if self.approach_reference is not None:
-            samples, last = self.approach_reference
-            if (math.dist(pose, self._position(last)) > 0.5
-                    or abs(angle_delta(yaw - last["imu_yaw_deg"])) > 8):
+            samples, _ = self.approach_reference
+            delta_pose, delta_yaw = self.reference_pose_delta(gps, imu)
+            if delta_pose > 0.5 or delta_yaw > 8:
                 raise RouteStop("Posa attuale diversa dalla fine della registrazione di riferimento")
             offsets = [math.radians(course - self.yaw_sign * raw_yaw) for course, raw_yaw in samples]
             offset = math.degrees(math.atan2(sum(map(math.sin, offsets)), sum(map(math.cos, offsets))))
@@ -205,8 +216,9 @@ class RoverFollower:
                 raise RouteStop("Rover vicino alla partenza ma orientato fuori dalla traccia")
         elif distance > 0.5:
             raise RouteStop("Posiziona il rover entro 0,5 m dalla partenza")
-        self._guidance(gps, imu, rtcm, now, offset)
+        result = self._guidance(gps, imu, rtcm, now, offset)
         self.yaw_offset = offset
+        return result
 
     def _guidance(self, gps, imu, rtcm, now, offset):
         result = self.route.guidance(
@@ -217,6 +229,7 @@ class RoverFollower:
             rtcm_age_seconds=rtcm["age_seconds"], rtcm_connected=rtcm["connected"],
             goal_radius_m=self.entry_radius if self.approaching else 0.5,
             entry_extension_m=self.entry_radius if self.straight and not self.approaching else 0,
+            ordered=None if self.approaching else self.ordered,
         )
         if not result["ready"]:
             raise RouteStop(result["reason"])
@@ -280,11 +293,11 @@ class RoverFollower:
         elif tick - self.progress_at > 4:
             raise RouteStop("Rover fermo nonostante il comando di trazione")
 
-        speed = self.cruise * (1.0 if self.approaching
-                               else min(1.0, result["goal_distance_m"] / 1.5))
+        remaining = max(result["goal_distance_m"], result.get("remaining_route_m", 0))
+        speed = self.cruise * (1.0 if self.approaching else min(1.0, remaining / 1.5))
         command = self.motors.commands(
             speed_mps=speed, curvature_1pm=result["curvature_1pm"], elapsed_s=elapsed,
-            previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],
+            previous_left_pct=self.previous[0], previous_right_pct=self.previous[1], fit_curve=self.loop,
         )
         self.previous = command
         return command, result

@@ -45,11 +45,12 @@ from modules.motor import MotorDriver
 from modules.mission_archive import mission_body, persist_mission
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
-                                  RouteStop, angle_delta, straight_approach)
+                                  GEOFENCE, RouteStop, angle_delta, straight_approach)
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.geofence_store import save_geofence, load_geofence, list_geofences, normalize_geofence
 from modules.csi_camera import CSICamera
 from modules.camera_presets import CAMERA_IMAGE_PRESETS, fit_control_to_range, current_control_value
+from modules.web_replay import PROTOCOL as REPLAY_PROTOCOL, WEB_ENTRY_RADIUS_M, WebReplay
 
 # Inizializzazione Hardware
 gps = GPSReader(port="/dev/ttyS0", baudrate=115200)
@@ -415,6 +416,29 @@ def stop_all_motors():
         motors.stop()
 
 
+def apply_replay_speeds(sx, dx):
+    global pwr_sx, pwr_dx, driver_pwr_sx, driver_pwr_dx
+    global last_motor_command, last_motor_command_timestamp
+    if motors is None or is_dry_run:
+        raise RouteStop("Trazione reale disabilitata")
+    # The follower already applies the measured curves for each side.
+    motors.set_motors(sx, dx)
+    pwr_sx = driver_pwr_sx = sx
+    pwr_dx = driver_pwr_dx = dx
+    last_motor_command = "replay"
+    last_motor_command_timestamp = time.time()
+
+
+web_replay = WebReplay(
+    lambda: (gps.get_data(), imu.get_data(), rtcm_client.snapshot(), time.time()),
+    lambda: (driver_pwr_sx, driver_pwr_dx, motors is not None and not is_dry_run
+             and not is_recording),
+    apply_replay_speeds, stop_all_motors,
+    profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
+    fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
+)
+
+
 # --- GESTIONE FILE E ROTTE HTTP ---
 
 async def handle_health(request):
@@ -472,7 +496,7 @@ def validate_replay_snapshot(data):
     result["preview"] = preview_replay_pose(candidate, g_data, i_data)
     try:
         radius = _finite(data.get("entry_radius_m", STRAIGHT_ENTRY_RADIUS_M), "tolleranza di ingresso")
-        if radius not in ENTRY_RADII_M or not isinstance(calibration, dict):
+        if radius not in (*ENTRY_RADII_M, WEB_ENTRY_RADIUS_M) or not isinstance(calibration, dict):
             raise ValueError("Calibrazione o tolleranza non valida")
         heading = _finite(calibration.get("heading_deg"), "orientamento")
         lat = _finite(calibration.get("lat"), "latitudine calibrazione")
@@ -633,6 +657,8 @@ async def hub_ws_handler(request):
     hub_endpoint = os.environ.get("ROVER_HP_WEB_ORIGIN") or os.environ.get("ROVER_HUB_URL", "")
     if not hub_control_allowed(request.remote, request.headers.get("Origin"), hub_endpoint):
         raise web.HTTPForbidden()
+    if request.headers.get("Sec-WebSocket-Protocol") == REPLAY_PROTOCOL:
+        return await web_replay.handle(request)
     return await ws_handler(request)
 
 
@@ -741,12 +767,15 @@ async def ws_handler(request):
                     elif msg_type == "set_dry_run":
                         is_dry_run = bool(cmd_data.get("enabled", False))
                         if is_dry_run:
-                            stop_all_motors()
+                            if not web_replay.stop("Dry-run attivato"):
+                                stop_all_motors()
                             last_motor_command = "dry_run_stop"
                             last_motor_command_timestamp = time.time()
                             _record_motor_event("dry_run_stop")
 
                     elif msg_type == "set_motor_trim":
+                        if web_replay.owner is not None:
+                            continue
                         old_trim = motor_trim_pct
                         try:
                             new_trim = _clamp_motor_trim(cmd_data.get("trim_pct", 0))
@@ -779,6 +808,10 @@ async def ws_handler(request):
 
                     elif msg_type == "motor_step":
                         cmd = cmd_data.get("cmd", "").lower()
+                        if cmd in (' ', 'stop', 'estop'):
+                            web_replay.stop("Arresto dalla teleoperazione")
+                        if web_replay.owner is not None:
+                            continue
 
                         if cmd in ('w', 'arrowup'):
                             pwr_sx = step_up(pwr_sx)
@@ -815,7 +848,8 @@ async def ws_handler(request):
                             }))
 
                     elif msg_type in ("stop", "estop"):
-                        stop_all_motors()
+                        if not web_replay.stop("Arresto dalla teleoperazione"):
+                            stop_all_motors()
                         last_motor_command = msg_type
                         last_motor_command_timestamp = time.time()
                         _record_motor_event(msg_type)
@@ -829,7 +863,7 @@ async def ws_handler(request):
                             }))
 
                     elif msg_type == "start_record":
-                        if record_save_in_progress:
+                        if record_save_in_progress or web_replay.owner is not None:
                             continue
                         requested_name = cmd_data.get("mission_name", "Filare")
                         if not isinstance(requested_name, str):
@@ -936,7 +970,7 @@ async def watchdog_task():
     global last_heartbeat, last_motor_command, last_motor_command_timestamp
     while True:
         await asyncio.sleep(0.1)
-        if (time.time() - last_heartbeat) > WATCHDOG_TIMEOUT:
+        if web_replay.owner is None and (time.time() - last_heartbeat) > WATCHDOG_TIMEOUT:
             if pwr_sx != 0 or pwr_dx != 0:
                 stop_all_motors()
                 last_motor_command = "watchdog_stop"
@@ -958,6 +992,8 @@ async def telemetry_broadcaster(app):
         # Registra una sola volta ogni nuovo GGA, normalmente a 1 Hz.
         fix_timestamp = float(g_data.get("last_update") or 0.0)
         now = time.time()
+        if web_replay.sessions:
+            web_replay.sample(g_data, i_data, rtcm_client.snapshot(), now)
         fix_age = max(0.0, now - fix_timestamp) if fix_timestamp else None
         valid_quality = g_data.get("rtk_status") in ("FIX", "FLOAT", "DGPS", "SINGLE")
         if (
@@ -1231,6 +1267,12 @@ async def on_startup(app):
             hub_task_handle = asyncio.create_task(hub_reporter.run(hub_status_snapshot))
 
 
+async def on_shutdown(app):
+    web_replay.stop("Servizio Rover in arresto")
+    for session in list(web_replay.sessions):
+        await session.socket.close()
+
+
 async def on_cleanup(app):
     global motors, video_processes, rtcm_task_handle
     global base_uplink_task_handle, base_state_task_handle
@@ -1306,6 +1348,7 @@ if os.path.exists(STATIC_DIR):
     app.router.add_static('/static/', path=STATIC_DIR, name='static')
 
 app.on_startup.append(on_startup)
+app.on_shutdown.append(on_shutdown)
 app.on_cleanup.append(on_cleanup)
 
 if __name__ == '__main__':

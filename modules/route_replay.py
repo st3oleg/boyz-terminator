@@ -43,6 +43,52 @@ def _inside(point, polygon):
     return inside
 
 
+class OrderedRoute:
+    """Track local progress when the finish overlaps the beginning of a route."""
+
+    def __init__(self, path):
+        self.path = path
+        self.distances = [0.0]
+        for start, end in zip(path, path[1:]):
+            self.distances.append(self.distances[-1] + math.dist(start, end))
+        self.progress = 0.0
+        self.previous_pose = None
+
+    def target(self, pose, lookahead):
+        movement = 0.0 if self.previous_pose is None else math.dist(pose, self.previous_pose)
+        # An unchanged FIX never advances the window to a different branch.
+        # A curved segment can be longer than the measured chord.
+        upper = min(self.distances[-1], self.progress + 1.3 * movement)
+        lower = max(0.0, self.progress - 0.25)
+        best_distance = math.inf
+        best_progress = self.progress
+        for index, (start, end) in enumerate(zip(self.path, self.path[1:])):
+            along, until = self.distances[index:index + 2]
+            if until < lower:
+                continue
+            if along > upper:
+                break
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = until - along
+            projection = along + ((pose[0] - start[0]) * dx + (pose[1] - start[1]) * dy) / length
+            projection = max(lower, along, min(upper, until, projection))
+            fraction = (projection - along) / length
+            distance = math.dist(pose, (start[0] + dx * fraction, start[1] + dy * fraction))
+            if distance < best_distance:
+                best_distance, best_progress = distance, projection
+
+        self.previous_pose = pose
+        self.progress = max(self.progress, best_progress)
+        target_distance = min(self.distances[-1], self.progress + lookahead)
+        for index, (start, end) in enumerate(zip(self.path, self.path[1:])):
+            along, until = self.distances[index:index + 2]
+            if target_distance <= until:
+                fraction = (target_distance - along) / (until - along)
+                target = tuple(a + (b - a) * fraction for a, b in zip(start, end))
+                return target, best_distance, self.distances[-1] - self.progress
+        raise ValueError("Avanzamento lungo la traccia indisponibile")
+
+
 class RouteReplay:
     """Geometry and fail-closed checks for a single route and geofence."""
 
@@ -61,7 +107,10 @@ class RouteReplay:
             lon = _finite(item.get("lon"), f"longitudine punto {index + 1}")
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 raise ValueError(f"Coordinate fuori intervallo al punto {index + 1}")
-            if item.get("rtk_status") != "FIX":
+            planned = mission.get("path_kind") == "edited" and item.get("kind") == "waypoint"
+            if planned and any(key in item for key in ("rtk_status", "fix_timestamp", "timestamp")):
+                raise ValueError(f"Il waypoint {index + 1} contiene dati di acquisizione")
+            if not planned and item.get("rtk_status") != "FIX":
                 raise ValueError(f"Il punto {index + 1} non ha RTK FIX")
             timestamp = item.get("fix_timestamp", item.get("timestamp"))
             if timestamp is not None:
@@ -144,7 +193,7 @@ class RouteReplay:
                 imu_age_seconds=None, imu_yaw_sign=None, imu_yaw_offset_deg=None,
                 rtcm_age_seconds=None, rtcm_connected=False,
                 speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None,
-                goal_radius_m=0.5, measured_heading_deg=None, entry_extension_m=0):
+                goal_radius_m=0.5, measured_heading_deg=None, entry_extension_m=0, ordered=None):
         """Calculate the target after checking the pose and the route geometry."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
@@ -193,9 +242,15 @@ class RouteReplay:
         if clearance < self.margin_m:
             result["reason"] = "Rover fuori geofence o troppo vicino al bordo"
             return result
-        cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
+        if ordered is None:
+            cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
+            remaining = None
+        else:
+            target, cross, remaining = ordered.target(pose, self.controller.lookahead_m)
+            result["remaining_route_m"] = round(remaining, 3)
         start = self.path[0]
-        if entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m:
+        if (entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m
+                and (ordered is None or ordered.progress == 0)):
             ahead = next((point for point in self.path[1:] if math.dist(start, point) >= 0.5), None)
             if ahead is not None:
                 length = math.dist(start, ahead)
@@ -207,11 +262,12 @@ class RouteReplay:
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)
-        if goal <= goal_radius_m:
+        if goal <= goal_radius_m and (remaining is None or remaining <= goal_radius_m):
             result["reason"] = "Meta raggiunta"
             return result
         try:
-            target = self.controller.target(self.path, x, y)
+            if ordered is None:
+                target = self.controller.target(self.path, x, y)
             curvature = self.controller.curvature(x, y, yaw, target)
         except ValueError as exc:
             result["reason"] = str(exc)
@@ -313,7 +369,7 @@ class MotorCalibration:
         return curve[-1][1]
 
     def commands(self, *, speed_mps, curvature_1pm, elapsed_s,
-                 previous_left_pct=0, previous_right_pct=0):
+                 previous_left_pct=0, previous_right_pct=0, fit_curve=False):
         speed = _finite(speed_mps, "velocita richiesta")
         curvature = _finite(curvature_1pm, "curvatura")
         elapsed = _finite(elapsed_s, "intervallo controllo")
@@ -324,6 +380,13 @@ class MotorCalibration:
             raise ValueError("Curvatura incompatibile con marcia avanti")
         left_speed = speed * (1.0 - half_turn)
         right_speed = speed * (1.0 + half_turn)
+        if fit_curve:
+            left_limit = self._speed_limit(self.left_curve)
+            right_limit = self._speed_limit(self.right_curve)
+            scale = max(1.0, left_speed / left_limit, right_speed / right_limit)
+            # Scale both wheels together to preserve the requested turning radius.
+            left_speed = min(left_limit, left_speed / scale)
+            right_speed = min(right_limit, right_speed / scale)
         left = min(self.max_pct, self._interpolate(self.left_curve, left_speed))
         right = min(self.max_pct, self._interpolate(self.right_curve, right_speed))
         max_step = self.ramp_pct_per_s * elapsed
@@ -332,3 +395,8 @@ class MotorCalibration:
         right = max(_finite(previous_right_pct, "comando precedente DX") - max_step,
                     min(_finite(previous_right_pct, "comando precedente DX") + max_step, right))
         return round(left), round(right)
+
+    def _speed_limit(self, curve):
+        if self.max_pct >= curve[-1][1]:
+            return curve[-1][0]
+        return self._interpolate([(pct, speed) for speed, pct in curve], self.max_pct)

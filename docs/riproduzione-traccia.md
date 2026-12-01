@@ -4,12 +4,17 @@
 
 ## Prova dalla pagina Riproduzione dell'HP
 
-1. Aprire [Riproduzione](https://stefano-hp-notebook.taildc6798.ts.net/riproduzione.html) e scegliere `MappaComandoGiusta_1795443596.json` e `GeofenceTOTALEprove`. Mappa Live evidenzia il geofence in arancione nello stesso browser. Per togliere l'evidenziazione, deselezionare il geofence in Riproduzione.
-2. Allineare il Rover alla retta verso la partenza e al primo tratto della missione. Premere **Misura orientamento GNSS**, poi guidare manualmente in avanti in rettilineo per dieci secondi.
-3. Scegliere la **Tolleranza di ingresso nella traccia**. Il valore predefinito è 3 m. Sono disponibili anche 10, 20 e 50 cm. La tolleranza indica quando il Rover è in posizione per entrare nella traccia. Il raccordo può iniziare più lontano.
-4. Appena terminata la misura, fermare il Rover e premere **Valida con la posizione attuale del Rover**. Se il raccordo è valido, compare tratteggiato in arancione. In caso contrario, leggere **Raccordo** e **Motivo blocco**.
+Con HP e Rover aggiornati, la pagina usa lo stesso collegamento Tailscale di Autopilota. Per la trazione servono il profilo misurato `profilo_guida.json` e `Geofencing/GeofenceTOTALEprove.geojson` a bordo. Scegli sull'HP lo stesso perimetro, con gli stessi vertici. Prima della prova verifica il margine di arresto sul campo, scollega l'apparato di taglio e tieni accessibile l'arresto fisico. Il monitor ostacoli a bordo resta indisponibile.
 
-Il validatore confronta la direzione del muso e quella iniziale della traccia con la retta di raccordo. Accetta uno scostamento fino a 45°. Il margine dal geofence si misura lungo tutta la retta. Dopo la misura, uno spostamento di oltre 0,5 m o una stima più vecchia di 120 secondi richiede una nuova acquisizione. Il pulsante di validazione mostra l'anteprima. La trazione da browser rimane disabilitata.
+1. Aprire [Riproduzione](https://stefano-hp-notebook.taildc6798.ts.net/riproduzione.html) e scegliere `MappaComandoGiusta_1795443596.json` e `GeofenceTOTALEprove`. Mappa Live evidenzia il geofence in arancione nello stesso browser. Per togliere l'evidenziazione, deselezionare il geofence in Riproduzione.
+2. Allinea il Rover verso la partenza e il primo tratto della missione. Premi **Misura orientamento GNSS**, guida manualmente in avanti in rettilineo per dieci secondi e fermati quando richiesto. Attendi la spunta verde. Il Rover usa due nuove posizioni RTK FIX consecutive con i motori a zero per confermare la posa finale.
+3. La tolleranza di ingresso nella traccia è di 5 m. Il raccordo può iniziare più lontano.
+4. Con il Rover ancora fermo, premi **Valida con la posizione attuale del Rover**. Il raccordo valido compare tratteggiato in arancione. Le spunte indicano l'esito di posizione e orientamento. Il pannello **Riproduzione supervisionata** mostra anche collegamento, traccia, geofence, profilo, RTK, RTCM, IMU e raccordo. In caso di blocco, leggi il controllo in rosso o il motivo sotto il pulsante.
+5. Premi **Avvia riproduzione** una volta. Premi **STOP** oppure **Esc** per terminare. Se la pagina perde il primo piano durante la marcia o si interrompe il collegamento, la riproduzione si ferma. Per ripartire, valida di nuovo.
+
+Il validatore confronta la direzione del muso e quella iniziale della traccia con la retta di raccordo. Accetta uno scostamento fino a 45°. Il margine dal geofence si misura lungo tutta la retta. Uno spostamento di oltre 0,5 m, una variazione IMU superiore a 8° rispetto alla posa misurata o una calibrazione più vecchia di 120 secondi richiedono una nuova misura. La prova da browser usa il servizio del Rover già in esecuzione.
+
+Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
 ## Storico nelle pagine locali del Rover e del PC
 
@@ -61,18 +66,18 @@ prima di confrontarla con lo yaw IMU.
 
 In Riproduzione sull'HP, il pannello **Calibra orientamento** misura la
 direzione GNSS durante dieci secondi di guida manuale in avanti. La stima è
-inviata al validatore del Rover con la tolleranza di ingresso scelta. Il
+inviata al validatore del Rover per la verifica di ingresso. Il
 validatore calcola il raccordo dalla posa live e lo mostra in anteprima se
 rispetta margine e allineamento. Una stima scaduta o una posizione cambiata
-di oltre mezzo metro richiede una nuova misura. L'avvio motori da browser
-resta disabilitato.
+di oltre mezzo metro richiede una nuova misura. Per la trazione dall'HP la
+misura è acquisita a bordo durante la marcia manuale.
 
 Nel controllore da terminale, `--straight-approach` usa un raccordo rettilineo
 con `--approach-reference`. L'operatore allinea il Rover alla retta verso il
 primo punto e alla direzione iniziale della traccia, con una tolleranza di 45°.
 `--entry-radius` accetta 0,1, 0,2, 0,5 o 3 m. Il raggio si applica alla
-transizione dal raccordo alla traccia. Il raccordo rettilineo e Riproduzione
-usano 3 m come valore predefinito.
+transizione dal raccordo alla traccia. Il raccordo rettilineo da terminale usa
+3 m come valore predefinito.
 
 ## Prima prova di Pure Pursuit
 
@@ -82,7 +87,7 @@ Nel modello con driver simulato l'andata di 33,80 m è terminata in circa 127 s.
 
 Per la partenza manuale l'operatore allinea il Rover al primo tratto. Il controllore usa la direzione iniziale della traccia e aggiorna lo yaw dalle variazioni IMU. Il raccordo invece stima lo yaw iniziale dalla registrazione di riferimento e confronta la direzione stimata con lo spostamento GNSS durante l'avvicinamento.
 
-Il monitor ostacoli a bordo è attualmente indisponibile. Il controllore da terminale è destinato al collaudo con presenza continua dell'operatore e arresto fisico indipendente funzionante. L'anteprima web conserva il suo blocco. Il programma da terminale termina e porta i comandi a zero quando l'operatore rilascia Spazio, preme Q o quando un controllo fallisce. Un blocco del processo Python richiede l'intervento dell'arresto fisico.
+Il monitor ostacoli a bordo è attualmente indisponibile. Il controllore da terminale è destinato al collaudo con presenza continua dell'operatore e arresto fisico indipendente funzionante. Il programma da terminale termina e porta i comandi a zero quando l'operatore rilascia Spazio, preme Q o quando un controllo fallisce. Un blocco del processo Python richiede l'intervento dell'arresto fisico.
 
 ### Controllore locale sul Raspberry
 
