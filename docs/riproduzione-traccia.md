@@ -1,27 +1,23 @@
 # Riproduzione traccia: stato e criteri di abilitazione
 
-**Aggiornato il 24 novembre 2026.** La pagina web mostra l'anteprima. Il controllore da terminale esegue una tratta in avanti con supervisione e può raccordarsi alla partenza da una posa di riferimento. Sul Raspberry è stato osservato un avvio con GNSS FIX, RTCM connesso e IMU attiva, seguito dall'arresto prima della trazione perché il Rover era a più di 0,5 m dalla partenza. Il raccordo automatico è stato verificato in simulazione. La sua installazione e il completamento di una corsa in campo non sono confermati.
+**Aggiornato il 1 dicembre 2026.** Il 30 novembre il Raspberry ha ricevuto il commit `661167d` e il comando di riavvio del servizio è terminato senza errori. L'operatore ha aggiornato anche l'HP. La persistenza dell'aggiornamento dopo un riavvio con protezione della memoria attiva e il collaudo in campo restano da verificare.
 
-La pagina `riproduzione.html` è separata da `autopilota.html`, che resta la postazione di teleoperazione e registrazione. La pagina nuova elenca le missioni sul Rover, legge il geofence selezionato in `index.html` nello stesso browser e indirizzo, chiede al server di validare la traccia e mostra l'anteprima live. In `index.html` un clic sul poligono lo seleziona e lo evidenzia in arancione; se esiste una sola area, viene selezionata automaticamente. La selezione viene salvata insieme ai poligoni nel browser. Se cambia durante l'anteprima, occorre validare nuovamente la traccia. Non è una configurazione geofence persistita sul Rover. La pagina non contiene un comando di partenza. I motori non ricevono comandi dalla funzione di riproduzione.
+## Prova dalla pagina Riproduzione dell'HP
 
-## Storico dal Rover e dal PC
+1. Aprire [Riproduzione](https://stefano-hp-notebook.taildc6798.ts.net/riproduzione.html) e scegliere `MappaComandoGiusta_1795443596.json` e `GeofenceTOTALEprove`. Mappa Live evidenzia il geofence in arancione nello stesso browser. Per togliere l'evidenziazione, deselezionare il geofence in Riproduzione.
+2. Allineare il Rover alla retta verso la partenza e al primo tratto della missione. Premere **Misura orientamento GNSS**, poi guidare manualmente in avanti in rettilineo per dieci secondi.
+3. Scegliere la **Tolleranza di ingresso nella traccia**. Il valore predefinito è 3 m. Sono disponibili anche 10, 20 e 50 cm. La tolleranza indica quando il Rover è in posizione per entrare nella traccia. Il raccordo può iniziare più lontano.
+4. Appena terminata la misura, fermare il Rover e premere **Valida con la posizione attuale del Rover**. Se il raccordo è valido, compare tratteggiato in arancione. In caso contrario, leggere **Raccordo** e **Motivo blocco**.
+
+Il validatore confronta la direzione del muso e quella iniziale della traccia con la retta di raccordo. Accetta uno scostamento fino a 45°. Il margine dal geofence si misura lungo tutta la retta. Dopo la misura, uno spostamento di oltre 0,5 m o una stima più vecchia di 120 secondi richiede una nuova acquisizione. Il pulsante di validazione mostra l'anteprima. La trazione da browser rimane disabilitata.
+
+## Storico nelle pagine locali del Rover e del PC
 
 Per una nuova traccia, dalla pagina **Autopilota** assegnare un nome alla missione, premere **REC FILARE** e guidare manualmente. A fine passaggio premere **STOP**, poi **SALVA TRACCIA**. Verificare il nome e il numero di punti nella conferma del salvataggio. Per misurare la deriva usare un tratto in avanti e conservare una missione per ogni configurazione di trim.
 
 La sezione **Storico delle tracce** mostra le missioni della cartella `missions/` del Rover con data, numero di punti e presenza di campioni motore. Selezionando una missione, il server ne invia il JSON completo in sola lettura. La pagina disegna la forma della traccia, mostra qualità GNSS, lunghezza indicativa, tabella dei punti e JSON originale; **Scarica copia JSON** salva una copia sul PC. La lettura dello storico e la visualizzazione non avviano i motori.
 
-In alternativa, da PowerShell aperto nella radice del progetto sul PC, con l'alias SSH `Terminator-Tailscale` configurato, copiare le tre missioni delle prove del 23 novembre:
-
-```powershell
-$dest = Join-Path (Get-Location) 'tracce-prova'
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
-scp 'Terminator-Tailscale:/home/terminator/Documents/missions/avantiDritto1_1795443165.json' $dest
-scp 'Terminator-Tailscale:/home/terminator/Documents/missions/avantiDrittoTrim10sx_1795443244.json' $dest
-scp 'Terminator-Tailscale:/home/terminator/Documents/missions/MappaComandoGiusta_1795443596.json' $dest
-Get-ChildItem -LiteralPath $dest -Filter '*.json' | Select-Object Name,Length
-```
-
-Per copiare missioni nuove, sostituire i nomi con quelli riportati dalla conferma di salvataggio. Nella sessione del 23 novembre tutti e tre i trasferimenti sono riusciti. Il [resoconto di calibrazione](calibrazione-motori-e-tracce.md#prove-manuali-del-23-novembre-2026) riporta i valori di trim, il numero di punti e i limiti delle misure.
+Le prove del 23 novembre e le registrazioni usate per calibrare il trim sono descritte nel [resoconto di calibrazione](calibrazione-motori-e-tracce.md#prove-manuali-del-23-novembre-2026). I vecchi JSON rimossi dal catalogo HP si trovano nello storico privato del volume `mapdata`. Per recuperare una nuova traccia usare il nome restituito dalla conferma di salvataggio.
 
 Sul PC usare **Tracce dal PC** per selezionare uno o più JSON, oppure **Scegli una cartella del PC** per selezionare la cartella `missions`: la pagina aggiunge i JSON trovati in **Registrazioni disponibili**. I file restano locali durante la visualizzazione. Al clic su **Valida la traccia selezionata e mostra anteprima live**, il JSON viene inviato in memoria al Rover per l'anteprima.
 
@@ -50,8 +46,8 @@ I limiti numerici dell'anteprima sono valori iniziali conservativi per individua
 
 L'operatore ha indicato un prato libero di circa un ettaro per il collaudo, con
 funghi di stacco batteria, E-STOP fisici e virtuali e watchdog. La disponibilità
-dell'area di prova è acquisita. Il Rover è attualmente fuori servizio e le
-verifiche fisiche sono rimandate al suo ripristino.
+dell'area di prova è acquisita. Il risultato del collaudo fisico della versione
+aggiornata resta da registrare.
 
 Il raccordo con una posa di riferimento valida non ha un raggio massimo di
 partenza prefissato. Il controllore verifica la percorribilità secondo geofence,
@@ -80,7 +76,7 @@ usano 3 m come valore predefinito.
 
 ## Prima prova di Pure Pursuit
 
-Webots, l'anteprima del Rover e il controllore da terminale condividono `modules/pure_pursuit.py`, che calcola il punto da inseguire e la curvatura. Il controllore legge `GeofenceTOTALEprove.geojson`, interpola il profilo PWM e passa i comandi a `MotorDriver`. La missione predefinita è `avantiDritto1_sola_andata_1795443165.json` da 17,86 m. Per la prova attuale si seleziona `MappaComandoGiusta_1795443596.json` dal punto 1 al **46**, il più lontano dalla partenza, per **33,80 m**. L'andata viene percorsa in avanti. La corsa termina al punto 46.
+Webots, l'anteprima del Rover e il controllore da terminale condividono `modules/pure_pursuit.py`, che calcola il punto da inseguire e la curvatura. Il controllore legge `GeofenceTOTALEprove.geojson`, interpola il profilo PWM e passa i comandi a `MotorDriver`. Il nome predefinito del comando punta a una traccia di prova archiviata. Per la prova attuale indicare esplicitamente `MappaComandoGiusta_1795443596.json` dal punto 1 al **46**, il più lontano dalla partenza, per **33,80 m**. L'andata viene percorsa in avanti. La corsa termina al punto 46.
 
 Nel modello con driver simulato l'andata di 33,80 m è terminata in circa 127 s. Partendo dalla posa finale della registrazione `50trattino50_1795449400.json`, il pianificatore ha trovato un raccordo di 21,9 m. Nello stesso modello, raccordo e andata sono terminati in circa 209 s, con errore laterale massimo di circa 0,28 m e comandi finali SX/DX a zero. Questi numeri sono risultati di simulazione.
 
@@ -92,16 +88,16 @@ Il monitor ostacoli a bordo è attualmente indisponibile. Il controllore da term
 
 `python3 -m modules.follow_route` valida traccia e geofence dalla radice del progetto senza inizializzare l'hardware. Per l'esecuzione supervisionata il parametro `--profile` richiede un JSON locale con i valori misurati di `imu_yaw_sign`, `cruise_mps`, `max_speed_mps`, `clearance_m` e `motor_calibration` (`track_width_m`, `left_curve`, `right_curve`, `max_pct`, `ramp_pct_per_s`). Le curve SX e DX contengono coppie `[m/s, percentuale PWM]` a partire da `[0, 0]`. Il limite è 50% per lato. Il profilo richiede inoltre le conferme `wheels_verified` e `physical_estop_verified`. Non usare le misure ottenute con i copertoni che slittano sul cerchione.
 
-Per aggiornare il raccordo, copiare `modules/follow_route.py` in `/home/terminator/Documents/modules/` dal PC. Il Rover deve avere anche `modules/route_replay.py` aggiornato, `profilo_guida.json` nella radice, i due JSON di missione e riferimento in `missions/` e il geofence in `Geofencing/`.
+Pubblicare da Lenovo su `main` e aggiornare il Raspberry con `git pull --ff-only origin main` nella cartella di lavoro del servizio. Per il collaudo da terminale servono `profilo_guida.json` nella radice, la missione e un riferimento della sessione corrente in `missions/`, e il geofence in `Geofencing/`.
 
 Per validare i file senza inizializzare l'hardware, dal terminale del Raspberry eseguire:
 
 ```bash
 cd /home/terminator/Documents
-python3 -m modules.follow_route --mission MappaComandoGiusta_1795443596.json --until-sample 46 --approach-reference 50trattino50_1795449400.json
+python3 -m modules.follow_route --mission MappaComandoGiusta_1795443596.json --until-sample 46
 ```
 
-Prima del collaudo fermare il server di teleoperazione per liberare GPS, IMU e GPIO. Con il Rover sorvegliato e l'area libera, nello stesso terminale eseguire:
+Prima del collaudo fermare il server di teleoperazione per liberare GPS, IMU e GPIO. Prima di eseguire l'esempio, impostare `riferimento` al nome esatto del JSON della sessione corrente. Con il Rover sorvegliato e l'area libera, nello stesso terminale eseguire:
 
 ```bash
 cd /home/terminator/Documents
@@ -109,11 +105,12 @@ BASE_TAILSCALE_HOST=100.85.248.82 BASE_RTCM_PORT=5000 \
 python3 -m modules.follow_route \
   --mission MappaComandoGiusta_1795443596.json \
   --until-sample 46 \
-  --approach-reference 50trattino50_1795449400.json \
+  --approach-reference "$riferimento" \
+  --straight-approach --entry-radius 3 \
   --profile profilo_guida.json \
   --log "replay-raccordo-$(date +%Y%m%d-%H%M%S).jsonl"
 ```
 
 Dopo **GNSS FIX**, **RTCM connesso** e **IMU attiva**, tenere premuto **Spazio**. La corsa termina premendo **Q**, rilasciando Spazio per più di circa 0,8 s, alla meta o su un controllo fallito. Per ogni corsa usare un nuovo file `--log`. Il JSONL registra la fase (`raccordo` o `traccia`), curvatura, distanze, comandi SX/DX e motivo dell'arresto.
 
-`--approach-reference` richiede una registrazione in avanti a comando stabile e una posa finale ferma con FIX. Usare una registrazione della sessione corrente, con il Rover ancora nella posa finale. Il programma richiede accordo entro **0,5 m** e **8°** con quella posa, partenza della missione entro **25 m** e raccordo compatibile con il geofence e la curvatura ammessa. Se mostra **Posa attuale diversa dalla fine della registrazione di riferimento**, acquisire un riferimento valido per la posa attuale oppure riportare il Rover a mano alla partenza e avviare la missione allineata senza `--approach-reference`.
+`--approach-reference` richiede una registrazione in avanti a comando stabile e una posa finale ferma con FIX. Usare una registrazione della sessione corrente, con il Rover ancora nella posa finale. Il programma richiede accordo entro **0,5 m** e **8°** con quella posa e un raccordo compatibile con il geofence e la curvatura ammessa. Se mostra **Posa attuale diversa dalla fine della registrazione di riferimento**, acquisire un riferimento valido per la posa attuale oppure riportare il Rover a mano alla partenza e avviare la missione allineata senza `--approach-reference`.
