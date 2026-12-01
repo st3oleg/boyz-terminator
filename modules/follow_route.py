@@ -298,8 +298,11 @@ class RoverFollower:
             return self._pivot_step(result, bearing_error, pose, imu["yaw"], tick, elapsed)
         if self.progress_pose is None or math.dist(pose, self.progress_pose) >= 0.2:
             self.progress_pose, self.progress_at = pose, tick
-        elif tick - self.progress_at > 4:
-            raise RouteStop("Rover fermo nonostante il comando di trazione")
+        stalled_for = tick - self.progress_at
+        if stalled_for > (6 if self.adaptive else 4):
+            detail = (f" dopo il recupero trazione (SX {self.previous[0]}%, DX {self.previous[1]}%)"
+                      if self.adaptive else "")
+            raise RouteStop("Rover fermo nonostante il comando di trazione" + detail)
 
         remaining = max(result["goal_distance_m"], result.get("remaining_route_m", 0))
         speed = self.cruise * (1.0 if self.approaching else min(1.0, remaining / 1.5))
@@ -309,10 +312,20 @@ class RoverFollower:
             curvature = max(-maximum, min(maximum, curvature))
             # Slow down for short lookaheads, keeping the inside wheel at or above zero.
             speed *= max(0.4, result["lookahead_m"] / self.route.controller.lookahead_m)
+        traction_pct = 0
+        if self.adaptive:
+            recorded_pwm = 0 if self.approaching else (self.route.recorded_pwm_near(self.ordered) or 0)
+            if remaining > 1.5 and abs(bearing_error) <= 20:
+                traction_pct = recorded_pwm
+            if stalled_for >= 1.5:
+                traction_pct = max(traction_pct, recorded_pwm, 40)
+            if stalled_for >= 3:
+                traction_pct = self.motors.max_pct
         command = self.motors.commands(
             speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
             previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],
-            fit_curve=self.loop or self.adaptive,
+            fit_curve=self.loop or self.adaptive, traction_pct=traction_pct,
+            max_center_mps=self.max_speed if self.adaptive else None,
         )
         self.previous = command
         return command, result

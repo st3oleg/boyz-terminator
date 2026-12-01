@@ -20,6 +20,8 @@ Durante la riproduzione dall'HP il look-ahead nominale è di 2,2 m. Si riduce li
 
 Il controllore rallenta nelle curve strette e limita la sterzata alla carreggiata e alle curve motore misurate. Se nessun bersaglio è davanti, può ruotare sul posto soltanto con entrambe le curve di retromarcia misurate nel blocco `motor_calibration`: `left_reverse_curve` e `right_reverse_curve`. Le curve usano magnitudini positive e iniziano a `[0, 0]`. Il profilo di prova attuale contiene le curve in avanti. Ogni arresto rilevato dal controllore compare nel journal con prefisso `[REPLAY]`.
 
+In rettilineo il controllore web usa come riferimento il PWM effettivo registrato sul tratto, se disponibile. Applica la rampa, il limite di velocità e le curve motore misurate. Se lo spostamento GNSS non raggiunge 20 cm per 1,5 s, aumenta il PWM della ruota più veloce verso almeno il 40%, conservando il rapporto di sterzata. Se la posa resta ferma, dopo 3 s richiede il massimo consentito dal profilo e termina la corsa dopo 6 s senza progresso. Il profilo di prova attuale consente al massimo il 50% per lato.
+
 ## Storico nelle pagine locali del Rover e del PC
 
 Per una nuova traccia, dalla pagina **Autopilota** assegnare un nome alla missione, premere **REC FILARE** e guidare manualmente. A fine passaggio premere **STOP**, poi **SALVA TRACCIA**. Verificare il nome e il numero di punti nella conferma del salvataggio. Per misurare la deriva usare un tratto in avanti e conservare una missione per ogni configurazione di trim.

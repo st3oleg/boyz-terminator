@@ -230,6 +230,50 @@ class ActuationTests(unittest.TestCase):
         self.assertEqual(len(commands), len(events) + 1)
         return commands
 
+    def test_low_pwm_recovery_uses_the_ramp_and_stops_if_still_stuck(self):
+        points = mission()
+        curve = [[0, 0], [0.0835, 30], [0.339, 50]]
+        profile = {**self.profile, "cruise_mps": 0.1, "max_speed_mps": 0.5,
+                   "motor_calibration": {**self.profile["motor_calibration"],
+                                         "left_curve": curve, "right_curve": curve}}
+        follower = RoverFollower(RouteReplay(points, fence()), profile, adaptive=True)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX"}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        def snapshot(tick):
+            now = 100 + tick
+            return {**gps, "last_update": now}, {"yaw": 0, "last_update": now}, rtcm, now
+
+        follower.align(*snapshot(0))
+        commands = []
+        for i in range(31):
+            tick = i / 5
+            command, _ = follower.step(*snapshot(tick), tick, 0.2)
+            commands.append(command)
+        self.assertLess(commands[7][0], 40)
+        self.assertIn((40, 40), commands)
+        self.assertEqual(commands[-1], (50, 50))
+        self.assertTrue(all(abs(a[0] - b[0]) <= 4 for a, b in zip(commands, commands[1:])))
+        with self.assertRaisesRegex(RouteStop, "SX 50%, DX 50%"):
+            follower.step(*snapshot(6.2), 6.2, 0.2)
+
+    def test_replay_uses_recorded_pwm_as_a_bounded_straight_line_reference(self):
+        points = mission()
+        points["points"][0].update(motor_left_output_pct=80, motor_right_output_pct=60)
+        curve = [[0, 0], [0.0835, 30], [0.339, 50]]
+        profile = {**self.profile, "cruise_mps": 0.1, "max_speed_mps": 0.5,
+                   "motor_calibration": {**self.profile["motor_calibration"],
+                                         "left_curve": curve, "right_curve": curve}}
+        route = RouteReplay(points, fence())
+        follower = RoverFollower(route, profile, adaptive=True)
+        self.assertEqual(route.recorded_pwm_near(OrderedRoute(route.path)), 80)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(gps, imu, rtcm, 100)
+        follower.previous = (48, 48)
+        command, _ = follower.step(gps, imu, rtcm, 100, 0, 0.2)
+        self.assertEqual(command, (50, 50))
+
     def test_route_steers_and_stops_at_goal(self):
         commands = self.drive("Meta raggiunta")
         self.assertTrue(any(l != r for l, r in commands))

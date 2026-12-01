@@ -6,6 +6,7 @@ calibration, an obstacle monitor and an independent safety chain.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import json
 import math
 from pathlib import Path
@@ -131,6 +132,7 @@ class RouteReplay:
         if not (-90 <= self.origin_lat <= 90 and -180 <= self.origin_lon <= 180):
             raise ValueError("Coordinate fuori intervallo")
         self.path = []
+        self.recorded_outputs = []
         previous_time = None
         for index, item in enumerate(points):
             lat = _finite(item.get("lat"), f"latitudine punto {index + 1}")
@@ -149,13 +151,17 @@ class RouteReplay:
                     raise ValueError("Timestamp della traccia non crescenti")
                 previous_time = timestamp
             xy = latlon_to_local_xy(lat, lon, self.origin_lat, self.origin_lon)
+            output = self._recorded_output(item) if not planned else None
             if self.path:
                 gap = math.dist(self.path[-1], xy)
                 if gap > 5.0:
                     raise ValueError(f"Salto di {gap:.1f} m fra i punti {index} e {index + 1}")
                 if gap < 0.01:
+                    if output is not None and self.recorded_outputs[-1] is None:
+                        self.recorded_outputs[-1] = output
                     continue
             self.path.append(xy)
+            self.recorded_outputs.append(output)
         if len(self.path) < 2:
             raise ValueError("La traccia non contiene due posizioni distinte")
 
@@ -175,6 +181,25 @@ class RouteReplay:
                 if self.boundary_clearance(sample) < self.margin_m:
                     raise ValueError("La traccia esce dal geofence o passa troppo vicina al bordo")
         self.length_m = sum(math.dist(a, b) for a, b in zip(self.path, self.path[1:]))
+
+    @staticmethod
+    def _recorded_output(point):
+        if point.get("dry_run"):
+            return None
+        values = tuple(point.get(f"motor_{side}_output_pct") for side in ("left", "right"))
+        if all(type(value) in (int, float) and 0 <= value <= 100 for value in values) and any(values):
+            return max(values)
+        return None
+
+    def recorded_pwm_near(self, ordered):
+        # Obtain the first valid forward command at or just beyond the current route position.
+        index = bisect_left(ordered.distances, ordered.progress)
+        for i in range(index, len(ordered.distances)):
+            if ordered.distances[i] - ordered.progress > 2.2:
+                break
+            if self.recorded_outputs[i] is not None:
+                return self.recorded_outputs[i]
+        return None
 
     @staticmethod
     def _polygon(value):
@@ -412,7 +437,8 @@ class MotorCalibration:
         return curve[-1][1]
 
     def commands(self, *, speed_mps, curvature_1pm, elapsed_s,
-                 previous_left_pct=0, previous_right_pct=0, fit_curve=False):
+                 previous_left_pct=0, previous_right_pct=0, fit_curve=False,
+                 traction_pct=0, max_center_mps=None):
         speed = _finite(speed_mps, "velocita richiesta")
         curvature = _finite(curvature_1pm, "curvatura")
         elapsed = _finite(elapsed_s, "intervallo controllo")
@@ -421,8 +447,17 @@ class MotorCalibration:
         half_turn = curvature * self.track_width_m / 2.0
         if abs(half_turn) > 1.0:
             raise ValueError("Curvatura incompatibile con marcia avanti")
-        left_speed = speed * (1.0 - half_turn)
-        right_speed = speed * (1.0 + half_turn)
+        left_ratio, right_ratio = 1.0 - half_turn, 1.0 + half_turn
+        if traction_pct > 0:
+            # Convert the PWM floor to a centre speed without changing the speed ratio.
+            minimum = min(self._speed_at_pwm(curve, traction_pct) / ratio
+                          for curve, ratio in ((self.left_curve, left_ratio), (self.right_curve, right_ratio))
+                          if ratio > 0)
+            speed = max(speed, minimum)
+        if max_center_mps is not None:
+            speed = min(speed, max_center_mps)
+        left_speed = speed * left_ratio
+        right_speed = speed * right_ratio
         if fit_curve:
             left_limit = self._speed_limit(self.left_curve)
             right_limit = self._speed_limit(self.right_curve)
@@ -449,7 +484,9 @@ class MotorCalibration:
                     min(_finite(previous_right_pct, "comando precedente DX") + max_step, right))
         return round(left), round(right)
 
+    def _speed_at_pwm(self, curve, pwm):
+        limit = min(pwm, self.max_pct, curve[-1][1])
+        return self._interpolate([(pct, speed) for speed, pct in curve], limit)
+
     def _speed_limit(self, curve):
-        if self.max_pct >= curve[-1][1]:
-            return curve[-1][0]
-        return self._interpolate([(pct, speed) for speed, pct in curve], self.max_pct)
+        return self._speed_at_pwm(curve, self.max_pct)
