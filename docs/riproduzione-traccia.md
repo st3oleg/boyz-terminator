@@ -16,6 +16,10 @@ Il validatore confronta la direzione del muso e quella iniziale della traccia co
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
+Durante la riproduzione dall'HP il look-ahead nominale è di 2,2 m. Si riduce linearmente da 2,2 m a 30 cm quando l'angolo del bersaglio nominale rispetto al muso passa da 20° a 70°. Se serve, il controllore prova altre distanze nel tratto successivo, mantenendo l'ordine dei campioni. La soglia di errore laterale durante la riproduzione web è di 2 m sulla traccia e 0,8 m sul raccordo. I controlli dal bordo del geofence e sui sensori si applicano anche durante il recupero.
+
+Il controllore rallenta nelle curve strette e limita la sterzata alla carreggiata e alle curve motore misurate. Se nessun bersaglio è davanti, può ruotare sul posto soltanto con entrambe le curve di retromarcia misurate nel blocco `motor_calibration`: `left_reverse_curve` e `right_reverse_curve`. Le curve usano magnitudini positive e iniziano a `[0, 0]`. Il profilo di prova attuale contiene le curve in avanti. Ogni arresto rilevato dal controllore compare nel journal con prefisso `[REPLAY]`.
+
 ## Storico nelle pagine locali del Rover e del PC
 
 Per una nuova traccia, dalla pagina **Autopilota** assegnare un nome alla missione, premere **REC FILARE** e guidare manualmente. A fine passaggio premere **STOP**, poi **SALVA TRACCIA**. Verificare il nome e il numero di punti nella conferma del salvataggio. Per misurare la deriva usare un tratto in avanti e conservare una missione per ogni configurazione di trim.

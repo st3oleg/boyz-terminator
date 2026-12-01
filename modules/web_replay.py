@@ -74,7 +74,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None):
         route = build_route(data, local_fence, clearance)
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
-                             entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True)
+                             entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True)
 
 
 def build_route(data, local_fence, clearance):
@@ -316,7 +316,7 @@ class WebReplay:
                 await asyncio.sleep(PERIOD_S)
             if last_step is None and validation:
                 session.checks["orientation"] = {"ok": False, "detail": "Calibrazione scaduta"}
-        except RouteStop as exc:
+        except (RouteStop, ValueError) as exc:
             reason = str(exc)
         except (ConnectionError, asyncio.TimeoutError):
             reason = "Connessione con l’operatore interrotta"
@@ -328,6 +328,7 @@ class WebReplay:
                 self.neutral()
             finally:
                 self.owner = None
+        print(f"[REPLAY] Arresto: {reason}", flush=True)
         if not session.socket.closed:
             with suppress(ConnectionError, asyncio.TimeoutError):
                 await session.status("stopped", reason, checks=session.checks)

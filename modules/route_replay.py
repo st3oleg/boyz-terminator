@@ -79,14 +79,44 @@ class OrderedRoute:
 
         self.previous_pose = pose
         self.progress = max(self.progress, best_progress)
-        target_distance = min(self.distances[-1], self.progress + lookahead)
+        return self.point_ahead(lookahead), best_distance, self.distances[-1] - self.progress
+
+    def point_ahead(self, distance):
+        target_distance = min(self.distances[-1], self.progress + distance)
         for index, (start, end) in enumerate(zip(self.path, self.path[1:])):
             along, until = self.distances[index:index + 2]
             if target_distance <= until:
                 fraction = (target_distance - along) / (until - along)
-                target = tuple(a + (b - a) * fraction for a, b in zip(start, end))
-                return target, best_distance, self.distances[-1] - self.progress
+                return tuple(a + (b - a) * fraction for a, b in zip(start, end))
         raise ValueError("Avanzamento lungo la traccia indisponibile")
+
+    def adaptive_target(self, pose, yaw, nominal):
+        def bearing(target):
+            direction = math.atan2(target[1] - pose[1], target[0] - pose[0])
+            return (math.degrees(direction - yaw) + 180) % 360 - 180
+
+        nominal_error = abs(bearing(self.point_ahead(nominal)))
+        fraction = min(1.0, max(0.0, (nominal_error - 20) / 50))
+        minimum = min(0.30, nominal)
+        distance = nominal - (nominal - minimum) * fraction
+        # Probe the same ordered branch at shorter distances. Keep its samples intact.
+        shorter = [max(minimum, distance - index * 0.10)
+                   for index in range(math.ceil((distance - minimum) / 0.10) + 1)]
+        longer = [min(nominal, distance + index * 0.10)
+                  for index in range(1, math.ceil((nominal - distance) / 0.10) + 1)]
+        fallback = None
+        for probe in shorter + longer:
+            target = self.point_ahead(probe)
+            if math.dist(pose, target) <= 0.01:
+                continue
+            error = bearing(target)
+            if abs(error) < 90:
+                return target, probe, error
+            if fallback is None or probe < fallback[1]:
+                fallback = (target, probe, error)
+        if fallback is None:
+            raise ValueError("Nessun bersaglio distinto dalla posizione del Rover")
+        return fallback
 
 
 class RouteReplay:
@@ -193,7 +223,8 @@ class RouteReplay:
                 imu_age_seconds=None, imu_yaw_sign=None, imu_yaw_offset_deg=None,
                 rtcm_age_seconds=None, rtcm_connected=False,
                 speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None,
-                goal_radius_m=0.5, measured_heading_deg=None, entry_extension_m=0, ordered=None):
+                goal_radius_m=0.5, measured_heading_deg=None, entry_extension_m=0, ordered=None,
+                adaptive=False, cross_limit_m=0.8, allow_pivot=False):
         """Calculate the target after checking the pose and the route geometry."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
@@ -257,8 +288,9 @@ class RouteReplay:
                 behind = tuple(a - (b - a) * entry_extension_m / length for a, b in zip(start, ahead))
                 cross = min(cross, _distance_to_segment(pose, behind, start))
         result["cross_track_error_m"] = round(cross, 3)
-        if cross > 0.8:
-            result["reason"] = "Errore laterale oltre 0,8 m"
+        if cross > cross_limit_m:
+            limit = f"{cross_limit_m:g}".replace(".", ",")
+            result["reason"] = f"Errore laterale oltre {limit} m"
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)
@@ -268,12 +300,18 @@ class RouteReplay:
         try:
             if ordered is None:
                 target = self.controller.target(self.path, x, y)
-            curvature = self.controller.curvature(x, y, yaw, target)
+            if adaptive and ordered is not None:
+                target, distance, error = ordered.adaptive_target(pose, yaw, self.controller.lookahead_m)
+                result.update(lookahead_m=round(distance, 3), target_heading_error_deg=round(error, 2))
+            pivot = allow_pivot and abs(result.get("target_heading_error_deg", 0)) >= 90
+            curvature = None if pivot else self.controller.curvature(x, y, yaw, target)
+            if pivot:
+                result["pivot_required"] = True
         except ValueError as exc:
             result["reason"] = str(exc)
             return result
         result["target"] = {"x_east_m": round(target[0], 3), "y_north_m": round(target[1], 3)}
-        result["curvature_1pm"] = round(curvature, 5)
+        result["curvature_1pm"] = None if curvature is None else round(curvature, 5)
         result["ready"] = True
         result["reason"] = "Geometria e sensori validi"
         return result
@@ -331,7 +369,7 @@ class MotorCalibration:
     """
 
     def __init__(self, *, track_width_m, left_curve, right_curve,
-                 max_pct=40, ramp_pct_per_s=20):
+                 max_pct=40, ramp_pct_per_s=20, left_reverse_curve=None, right_reverse_curve=None):
         self.track_width_m = _finite(track_width_m, "carreggiata")
         self.max_pct = _finite(max_pct, "limite motori")
         self.ramp_pct_per_s = _finite(ramp_pct_per_s, "rampa")
@@ -340,6 +378,11 @@ class MotorCalibration:
             raise ValueError("Parametri motore fuori intervallo")
         self.left_curve = self._curve(left_curve)
         self.right_curve = self._curve(right_curve)
+        if (left_reverse_curve is None) != (right_reverse_curve is None):
+            raise ValueError("Servono entrambe le curve di retromarcia")
+        self.reverse_curves = None if left_reverse_curve is None else (
+            self._curve(left_reverse_curve), self._curve(right_reverse_curve),
+        )
 
     @staticmethod
     def _curve(rows):
@@ -389,6 +432,16 @@ class MotorCalibration:
             right_speed = min(right_limit, right_speed / scale)
         left = min(self.max_pct, self._interpolate(self.left_curve, left_speed))
         right = min(self.max_pct, self._interpolate(self.right_curve, right_speed))
+        return self._ramp(left, right, elapsed, previous_left_pct, previous_right_pct)
+
+    def pivot(self, left_turn, elapsed, previous):
+        left_reverse, right_reverse = self.reverse_curves
+        curves = (left_reverse, self.right_curve) if left_turn else (self.left_curve, right_reverse)
+        speed = min(0.10, *(self._speed_limit(curve) for curve in curves))
+        left, right = (self._interpolate(curve, speed) for curve in curves)
+        return self._ramp(-left if left_turn else left, right if left_turn else -right, elapsed, *previous)
+
+    def _ramp(self, left, right, elapsed, previous_left_pct, previous_right_pct):
         max_step = self.ramp_pct_per_s * elapsed
         left = max(_finite(previous_left_pct, "comando precedente SX") - max_step,
                    min(_finite(previous_left_pct, "comando precedente SX") + max_step, left))

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from modules.follow_route import RoverFollower, RouteStop, supervise
 from modules.pure_pursuit import EARTH_RADIUS_M
-from modules.route_replay import MotorCalibration, RouteReplay, list_mission_history, load_mission
+from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, list_mission_history, load_mission
 
 
 ORIGIN_LAT = 45.0
@@ -60,6 +60,36 @@ class RouteReplayTests(unittest.TestCase):
         edited["points"][1]["rtk_status"] = "FIX"
         with self.assertRaisesRegex(ValueError, "dati di acquisizione"):
             RouteReplay(edited, fence())
+
+    def test_adaptive_lookahead_varies_linearly_with_heading(self):
+        track = OrderedRoute([(0, 0), (3, 0)])
+        nominal = 2.2
+        for angle, expected in [(0, 2.2), (20, 2.2), (45, 1.25), (70, 0.30)]:
+            with self.subTest(angle=angle):
+                _, distance, _ = track.adaptive_target((0, 0), math.radians(angle), nominal)
+                self.assertAlmostEqual(distance, expected)
+
+    def test_adaptive_lookahead_uses_forward_point_before_behind_nominal_target(self):
+        track = OrderedRoute([(0, 0), (0.4, 0), (-1, 0)])
+        target, distance, error = track.adaptive_target((0, 0), 0, 2.2)
+        self.assertAlmostEqual(distance, 0.30)
+        self.assertGreater(target[0], 0)
+        self.assertLess(abs(error), 90)
+
+    def test_web_cross_track_limit_does_not_change_default(self):
+        lat = ORIGIN_LAT + math.degrees(1.2 / EARTH_RADIUS_M)
+        live = {**self.live, "lat": lat}
+        self.assertEqual(self.route.guidance(**live)["reason"], "Errore laterale oltre 0,8 m")
+        self.assertTrue(self.route.guidance(**live, cross_limit_m=2.0)["ready"])
+        live["lat"] = ORIGIN_LAT + math.degrees(2.1 / EARTH_RADIUS_M)
+        self.assertEqual(self.route.guidance(**live, cross_limit_m=2.0)["reason"], "Errore laterale oltre 2 m")
+
+    def test_calibrated_pivot_commands_opposite_directions_and_respects_ramp(self):
+        curve = [[0, 0], [0.1, 30], [0.35, 50]]
+        motors = MotorCalibration(track_width_m=0.68, left_curve=curve, right_curve=curve,
+                                  left_reverse_curve=curve, right_reverse_curve=curve)
+        self.assertEqual(motors.pivot(True, 0.2, (0, 0)), (-4, 4))
+        self.assertEqual(motors.pivot(False, 0.2, (0, 0)), (4, -4))
 
     def test_bad_fix_and_stale_fix_block(self):
         self.assertIn("FIX", self.route.preview(**(self.live | {"rtk_status": "FLOAT"}))["reason"])

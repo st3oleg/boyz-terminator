@@ -122,7 +122,7 @@ def straight_approach(start, goal, departure_deg, arrival_deg, clearance, margin
 
 class RoverFollower:
     def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None,
-                 allow_loop=False):
+                 allow_loop=False, adaptive=False):
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
         if profile.get("wheels_verified") is not True:
@@ -136,6 +136,9 @@ class RoverFollower:
         self.entry_radius = entry_radius if entry_radius is not None else (STRAIGHT_ENTRY_RADIUS_M if straight else 0.5)
         self.loop = allow_loop and math.dist(route.path[0], route.path[-1]) < 2.0
         self.ordered = None
+        self.adaptive = adaptive
+        self.pivot_start = None
+        self.pivot_yaw = None
         self.approaching = False
         self.approach_heading_fix = None
         self.yaw_sign = _finite(profile.get("imu_yaw_sign"), "verso IMU")
@@ -173,7 +176,7 @@ class RoverFollower:
 
     def align(self, gps, imu, rtcm, now):
         """Anchor live IMU yaw to the departure direction after manual alignment."""
-        self.ordered = OrderedRoute(self.mission_route.path) if self.loop else None
+        self.ordered = OrderedRoute(self.mission_route.path) if self.loop or self.adaptive else None
         start = self.route.path[0]
         pose = self._position(gps)
         distance = math.dist(pose, start)
@@ -230,6 +233,8 @@ class RoverFollower:
             goal_radius_m=self.entry_radius if self.approaching else 0.5,
             entry_extension_m=self.entry_radius if self.straight and not self.approaching else 0,
             ordered=None if self.approaching else self.ordered,
+            adaptive=self.adaptive, cross_limit_m=2.0 if self.adaptive and not self.approaching else 0.8,
+            allow_pivot=self.adaptive and self.motors.reverse_curves is not None,
         )
         if not result["ready"]:
             raise RouteStop(result["reason"])
@@ -288,6 +293,9 @@ class RoverFollower:
             if fix_interval <= 0 or math.dist(pose, self.last_fix[1]) > self.max_speed * fix_interval:
                 raise RouteStop("Spostamento GNSS incompatibile con il limite di velocita")
         self.last_fix = (fix_time, pose)
+        bearing_error = result.get("target_heading_error_deg", 0)
+        if self.pivot_start is not None or result.get("pivot_required"):
+            return self._pivot_step(result, bearing_error, pose, imu["yaw"], tick, elapsed)
         if self.progress_pose is None or math.dist(pose, self.progress_pose) >= 0.2:
             self.progress_pose, self.progress_at = pose, tick
         elif tick - self.progress_at > 4:
@@ -295,12 +303,42 @@ class RoverFollower:
 
         remaining = max(result["goal_distance_m"], result.get("remaining_route_m", 0))
         speed = self.cruise * (1.0 if self.approaching else min(1.0, remaining / 1.5))
+        curvature = result["curvature_1pm"]
+        if self.adaptive and not self.approaching:
+            maximum = math.nextafter(2.0 / self.motors.track_width_m, 0.0)
+            curvature = max(-maximum, min(maximum, curvature))
+            # Slow down for short lookaheads, keeping the inside wheel at or above zero.
+            speed *= max(0.4, result["lookahead_m"] / self.route.controller.lookahead_m)
         command = self.motors.commands(
-            speed_mps=speed, curvature_1pm=result["curvature_1pm"], elapsed_s=elapsed,
-            previous_left_pct=self.previous[0], previous_right_pct=self.previous[1], fit_curve=self.loop,
+            speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
+            previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],
+            fit_curve=self.loop or self.adaptive,
         )
         self.previous = command
         return command, result
+
+    def _pivot_step(self, result, error, pose, yaw, tick, elapsed):
+        result["phase"] = "rotazione"
+        if self.pivot_start is None:
+            self.pivot_start = (pose, tick)
+            self.pivot_yaw = (yaw, tick)
+            self.previous = (0, 0)
+            return self.previous, result
+        start_pose, started = self.pivot_start
+        if math.dist(pose, start_pose) > 0.35 or tick - started > 15:
+            raise RouteStop("Rotazione sul posto oltre i limiti di spostamento o durata")
+        if abs(error) <= 20:
+            self.pivot_start = None
+            self.progress_pose, self.progress_at = pose, tick
+            self.previous = (0, 0)
+            return self.previous, result
+        last_yaw, last_turn = self.pivot_yaw
+        if abs(angle_delta(yaw - last_yaw)) >= 5:
+            self.pivot_yaw = (yaw, tick)
+        elif tick - last_turn > 4:
+            raise RouteStop("Nessuna rotazione IMU nonostante il comando")
+        self.previous = self.motors.pivot(error > 0, elapsed, self.previous)
+        return self.previous, result
 
 
 async def supervise(follower, driver, snapshot, read_operator, *, log, ready=None, clock=time.monotonic):
