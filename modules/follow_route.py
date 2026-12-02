@@ -435,6 +435,9 @@ class RoverFollower:
                     speed_ceiling = min(speed_ceiling, self.max_speed * max(0.0, ratio))
             result.update(gnss_speed_mps=ground_speed, fix_speed_mps=fix_speed, speed_ceiling_mps=speed_ceiling,
                           recorded_speed_mps=recorded_speed)
+            if stalled_for >= 3 and not self.approaching and curvature:
+                curvature = self.motors.recovery_curvature(curvature, 20, speed_ceiling)
+                result["traction_recovery"] = True
         command = self.motors.commands(
             speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
             previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],

@@ -64,6 +64,8 @@ La registrazione a 50% termina con uno `watchdog_stop`. L'operatore ha riferito 
 
 ## Ricavare una curva velocità/comando
 
+Il watchdog della teleoperazione azzera i comandi dopo **2,6 s** senza heartbeat o nuovo comando dalla sessione che controlla il Rover. Autopilota invia un heartbeat ogni 0,8 s. Se l'arresto scatta durante la registrazione, il JSON include `watchdog_stop` in `diagnostic_events`. I log della riproduzione automatica sono separati. [Registrazioni di riproduzione](riproduzione-traccia.md#registrazioni-di-riproduzione)
+
 Il 2 dicembre l'operatore ha riportato le acquisizioni `cal_50_avanti`, `cal_50_indietro`, `cal_90_avanti` e `cal_90_indietro`. Ha osservato che il motore sinistro a volte restava fermo. Le acquisizioni vanno analizzate prima di cambiare il profilo e il gradino al 90% è fuori dal tetto del profilo attuale. Durante il passaggio al manuale dopo il giro ad anello, la causa individuata dall'operatore era la sicura fisica ancora inserita. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
 `tools/analyze_motor_calibration.py` crea un CSV diagnostico con velocità mediana, minima e massima per livello motore. Calcola la velocità dallo spostamento fra posizioni GNSS consecutive e dai timestamp del fix; non usa la velocità istantanea del ricevitore.
@@ -95,6 +97,8 @@ Se il campo presenta molte buche, scegliere prima un rettilineo il più possibil
 ## Profilo per Pure Pursuit
 
 `profilo_guida.json` contiene i punti `[m/s, PWM %]` a 0%, 30% e 50% per ciascun lato. Il controllore da terminale interpola le curve, applica una rampa di 20 punti percentuali al secondo e passa i comandi a `MotorDriver`. Il trim della dashboard resta nella configurazione della teleoperazione. Nel controllore la risposta diversa dei due lati è rappresentata direttamente dalle due curve.
+
+Il **2 dicembre 2026 alle 15:39:47** il kernel del Raspberry ha registrato sottotensione. `vcgencmd get_throttled` ha restituito `0x50000`, che indica sottotensione e throttling avvenuti da quando il Raspberry è stato acceso. Il rilevatore è sul Raspberry e monitora la sua alimentazione a 5 V. Per isolare la causa, confronta la tensione al Raspberry, all'ingresso del suo convertitore e ai morsetti di alimentazione del driver durante il disturbo. Prima di scegliere la capacità, misura ampiezza e durata del calo, corrente del carico e limiti del convertitore. [Rilevamento della sottotensione](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) · [Flag di get_throttled](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled)
 
 Il profilo imposta crociera a **0,27 m/s**, limite GNSS a **0,50 m/s**, tetto a **50% PWM per lato** e margine geofence a **2 m**. Sono parametri iniziali per il collaudo supervisionato. Le curve non coprono la retromarcia. Comandi e stato della prova sono nella [guida di riproduzione](riproduzione-traccia.md#controllore-locale-sul-raspberry).
 

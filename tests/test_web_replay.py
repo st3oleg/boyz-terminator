@@ -409,6 +409,7 @@ class ReplayFenceTest(unittest.TestCase):
                                   None, ROOT / "profilo_guida.json", path)
         self.assertEqual(follower.route.margin_m, follower.clearance)
         self.assertEqual(follower.entry_radius, 5)
+        self.assertEqual(follower.route.controller.lookahead_m, 3.0)
         self.assertGreater(follower.route.length_m, 30)
 
 

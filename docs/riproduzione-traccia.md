@@ -59,7 +59,7 @@ Il tempo di corsa disponibile cresce con la lunghezza della traccia, la lunghezz
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
-Durante la riproduzione dall'HP il look-ahead nominale è di 2,2 m. Si riduce linearmente da 2,2 m a 30 cm quando l'angolo del bersaglio nominale rispetto al muso passa da 20° a 70°. Se il bersaglio nominale è in curva, il controllore cerca un bersaglio in avanti che mostri già la svolta, mantenendo l'ordine dei campioni. La soglia di errore laterale è di 3 m sulla traccia e 1 m sul raccordo. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
+Durante la riproduzione dall'HP il look-ahead nominale è di **3 m**. La distanza richiesta è di **3 m fino a 20°**, **1,5 m a 45°** e **0,5 m da 70°**. Il controllore interpola linearmente fra questi punti usando l'angolo del bersaglio nominale rispetto al muso. Se il bersaglio nominale è in curva, cerca un bersaglio in avanti che mostri già la svolta, mantenendo l'ordine dei campioni. La soglia di errore laterale è di 3 m sulla traccia e 1 m sul raccordo. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
 
 Sulla traccia, la riproduzione GNSS moltiplica per **1,2** la curvatura Pure Pursuit prima di convertirla nelle velocità delle due ruote. Questo aumenta la differenza tra ruota interna ed esterna. Restano applicati il limite di curvatura in marcia avanti, le capacità misurate delle ruote, il limite PWM e la rampa del profilo.
 
@@ -70,6 +70,14 @@ La velocità richiesta sulla traccia segue la velocità registrata per segmento,
 In marcia dall'HP il profilo usa soglie distinte per le due stime di velocità. Per la lettura GNSS RMC la trazione si riduce da **1,00 m/s** e la corsa termina oltre **2,00 m/s**. Per la velocità calcolata dalla distanza tra FIX, valgono **0,40 m/s** per iniziare a ridurre e **0,50 m/s** per terminare. Il limite di **0,50 m/s** continua a valere per la velocità comandata. Il motivo riportato nella pagina e nel journal include entrambi i valori disponibili e l'ultimo PWM SX/DX.
 
 Il calcolo tra FIX usa l'intervallo UTC dei messaggi GGA, compreso il passaggio a mezzanotte. L'ora di ricezione sul Raspberry resta il riferimento per l'età del dato. Un GGA ripetuto con la stessa ora UTC non rinnova il FIX. Un intervallo non crescente o uno scarto di oltre 1,5 s fra intervallo UTC e intervallo di ricezione interrompe la prova.
+
+In una curva sulla traccia, dopo **3 s** senza uno spostamento GNSS di almeno **20 cm**, il recupero può allargare la curva per dare trazione anche alla ruota interna. Il riferimento per l'interna è **20% PWM**. L'esterna resta entro il massimo misurato nel profilo, attualmente **50%**. Si applicano la rampa, il limite di velocità e i controlli GNSS e geofence. Se il Rover resta fermo dopo **6 s**, la guida termina e riporta gli ultimi PWM.
+
+## Registrazioni di riproduzione
+
+Ogni avvio o ripresa scrive un JSONL separato in `/home/terminator/Documents/replay-runs/` nell'installazione standard. Se `ROVER_MISSIONS_DIR` punta a un percorso personalizzato, la cartella predefinita è `replay-runs` accanto a quella delle missioni. Imposta `ROVER_REPLAY_LOG_DIR` nel servizio Rover per usare un percorso scrivibile persistente. Con overlayroot, un log sullo strato temporaneo può sparire al riavvio.
+
+Il file contiene posizione e timestamp FIX, orientamento, bersaglio, look-ahead, errore laterale, curvatura, recupero trazione e PWM SX/DX inviati al driver. La riga finale riporta motivo dello stop, ultimo comando, controlli e numero di campioni scartati. Il journal indica il percorso con `[REPLAY] Log corsa`. La scrittura avviene fuori dal ciclo di guida.
 
 ## Aggiornare e verificare il Raspberry
 

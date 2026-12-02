@@ -63,18 +63,31 @@ class RouteReplayTests(unittest.TestCase):
 
     def test_adaptive_lookahead_varies_linearly_with_heading(self):
         track = OrderedRoute([(0, 0), (3, 0)])
-        nominal = 2.2
-        for angle, expected in [(0, 2.2), (20, 2.2), (45, 1.25), (70, 0.30)]:
+        nominal = 3.0
+        for angle, expected in [(0, 3.0), (20, 3.0), (30, 2.4), (45, 1.5), (55, 1.1), (70, 0.5)]:
             with self.subTest(angle=angle):
                 _, distance, _ = track.adaptive_target((0, 0), math.radians(angle), nominal)
                 self.assertAlmostEqual(distance, expected)
 
     def test_adaptive_lookahead_uses_forward_point_before_behind_nominal_target(self):
-        track = OrderedRoute([(0, 0), (0.4, 0), (-1, 0)])
-        target, distance, error = track.adaptive_target((0, 0), 0, 2.2)
-        self.assertAlmostEqual(distance, 0.30)
+        track = OrderedRoute([(0, 0), (0.6, 0), (-1, 0)])
+        target, distance, error = track.adaptive_target((0, 0), 0, 3.0)
+        self.assertAlmostEqual(distance, 0.5)
         self.assertGreater(target[0], 0)
         self.assertLess(abs(error), 90)
+
+    def test_recovery_keeps_inner_wheel_moving_within_calibrated_limits(self):
+        curve = [[0, 0], [0.0835, 30], [0.339, 50]]
+        motors = MotorCalibration(track_width_m=0.68, left_curve=curve, right_curve=curve,
+                                  max_pct=50, ramp_pct_per_s=20)
+        for direction in (1, -1):
+            curvature = motors.recovery_curvature(direction * 2.9, 20, 0.5)
+            self.assertLess(abs(curvature), 2.9)
+            outputs = motors.commands(speed_mps=0.27, curvature_1pm=curvature, elapsed_s=0.2,
+                                      previous_left_pct=20 if direction > 0 else 50,
+                                      previous_right_pct=50 if direction > 0 else 20,
+                                      fit_curve=True, traction_pct=50, max_center_mps=0.5)
+            self.assertEqual(outputs, (20, 50) if direction > 0 else (50, 20))
 
     def test_adaptive_lookahead_keeps_the_approaching_turn_in_the_target(self):
         track = OrderedRoute([(0, 0), (1, 0), (1, 3)])

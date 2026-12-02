@@ -15,7 +15,8 @@ from modules.follow_route import (
 )
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
-from modules.route_replay import RouteReplay, _finite, sample_age, sensor_checks
+from modules.replay_log import ReplayLog
+from modules.route_replay import WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
 
 
 PROTOCOL = "terminator-replay-v3"
@@ -93,7 +94,7 @@ def build_route(data, local_fence, clearance):
     if (not isinstance(mission, dict) or not isinstance(mission.get("points"), list)
             or any(not isinstance(point, dict) for point in mission["points"])):
         raise ValueError("Missione non valida")
-    return RouteReplay(mission, local_fence, margin_m=clearance)
+    return RouteReplay(mission, local_fence, lookahead_m=WEB_LOOKAHEAD_M, margin_m=clearance)
 
 
 def verified_fence(selected, fence_path):
@@ -204,7 +205,7 @@ class ReplaySession:
 
 
 class WebReplay:
-    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None):
+    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None, log_dir=None):
         self.snapshot = snapshot
         self.motion_state = motion_state
         self.drive = drive
@@ -212,6 +213,7 @@ class WebReplay:
         self.manual_drive = manual_drive
         self.profile_path = Path(profile_path)
         self.fence_path = Path(fence_path)
+        self.log_dir = Path(log_dir) if log_dir is not None else None
         self.owner = None
         self.manual_owner = None
         self.manual_task = None
@@ -552,6 +554,9 @@ class WebReplay:
         last_step = None
         view_task = None
         presence_task = None
+        run_log = None
+        last_snapshot = None
+        last_command = (0, 0)
         session.guidance_input = session.guidance_frame = None
         reason = "Calibrazione scaduta. Ripeti la misura" if validation else "Attesa avvio scaduta"
         try:
@@ -566,6 +571,10 @@ class WebReplay:
                     if tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                         raise RouteStop(PRESENCE_EXPIRED)
                     if last_step is None:
+                        if self.log_dir is not None:
+                            mission = (session.replay_input or {}).get("mission", {})
+                            run_log = ReplayLog(self.log_dir, mission=mission.get("mission"),
+                                                resumed=bool(validation and validation["resumed"]))
                         # Replan on the first hold against the actual starting pose.
                         follower.route = follower.mission_route
                         follower.approaching = False
@@ -579,9 +588,16 @@ class WebReplay:
                         deadline = tick + follower.run_seconds
                         reason = "Tempo massimo della prova raggiunto"
                     snapshot = self.snapshot()
+                    last_snapshot = snapshot
                     command, plan = follower.step(*snapshot, tick, tick - last_step)
                     self.drive(*command)
-                    gps, imu, _, _ = snapshot
+                    last_command = command
+                    gps, imu, rtcm, now = snapshot
+                    if run_log is not None:
+                        run_log.sample("sample", lat=gps["lat"], lon=gps["lon"], fix_timestamp=gps["last_update"],
+                                       heading_deg=(90 - follower.heading_deg(imu)) % 360, pwm=command,
+                                       rtk_status=gps.get("rtk_status"),
+                                       rtcm_age_s=rtcm.get("age_seconds"), guidance=plan)
                     if plan.get("phase") is not None and follower.ordered is not None:
                         pose = follower._position(gps)
                         heading = follower.heading_deg(imu) % 360
@@ -639,11 +655,17 @@ class WebReplay:
             presence = session.presence_diagnostics(time.monotonic())
             print(f"[REPLAY] Diagnostica presenza: {json.dumps(presence, separators=(',', ':'))}", flush=True)
             details["presence"] = presence
+        if run_log is not None:
+            gps = last_snapshot[0] if last_snapshot else {}
+            run_log.finish(reason=reason, last_pwm=last_command, lat=gps.get("lat"), lon=gps.get("lon"),
+                           checks=session.checks, **details)
         if not session.socket.closed:
             with suppress(ConnectionError, asyncio.TimeoutError):
                 await session.status("stopped", reason, checks=session.checks,
                                      resume_available=session.resume_progress is not None,
                                      interruptions=session.interruptions, view=session.guidance_frame, **details)
+        if run_log is not None:
+            await asyncio.wait({run_log.task}, timeout=1.0)
 
     async def publish_presence(self, session):
         try:

@@ -16,6 +16,9 @@ from modules.pure_pursuit import EARTH_RADIUS_M, PurePursuitController, latlon_t
 MAX_FIX_AGE_S = 1.5
 MAX_RTCM_AGE_S = 4.0
 MAX_IMU_AGE_S = 0.5
+WEB_LOOKAHEAD_M = 3.0
+WEB_LOOKAHEAD_AT_45_DEG_M = 1.5
+WEB_MIN_LOOKAHEAD_M = 0.5
 
 
 def _finite(value, name):
@@ -130,9 +133,14 @@ class OrderedRoute:
 
         nominal_bearing = bearing(self.point_ahead(nominal))
         nominal_error = abs(nominal_bearing)
-        fraction = min(1.0, max(0.0, (nominal_error - 20) / 50))
-        minimum = min(0.30, nominal)
-        distance = nominal - (nominal - minimum) * fraction
+        middle = min(WEB_LOOKAHEAD_AT_45_DEG_M, nominal)
+        minimum = min(WEB_MIN_LOOKAHEAD_M, nominal)
+        if nominal_error <= 45:
+            fraction = max(0.0, (nominal_error - 20) / 25)
+            distance = nominal - (nominal - middle) * fraction
+        else:
+            fraction = min(1.0, (nominal_error - 45) / 25)
+            distance = middle - (middle - minimum) * fraction
         # Probe the same ordered branch at shorter distances. Keep its samples intact.
         shorter = [max(minimum, distance - index * 0.10)
                    for index in range(math.ceil((distance - minimum) / 0.10) + 1)]
@@ -551,6 +559,17 @@ class MotorCalibration:
         speed = min(0.10, *(self._speed_limit(curve) for curve in curves))
         left, right = (self._interpolate(curve, speed) for curve in curves)
         return self._ramp(-left if left_turn else left, right if left_turn else -right, elapsed, *previous)
+
+    def recovery_curvature(self, curvature, inner_pct, max_center_mps):
+        """Widen a stalled turn enough to drive both wheels within the profile."""
+        inner, outer = ((self.left_curve, self.right_curve) if curvature > 0
+                        else (self.right_curve, self.left_curve))
+        minimum = self._speed_at_pwm(inner, inner_pct)
+        outside = self._speed_limit(outer)
+        if not 0 < minimum < min(max_center_mps, outside):
+            return curvature
+        ratio = min((outside - minimum) / (outside + minimum), 1 - minimum / max_center_mps)
+        return math.copysign(min(abs(curvature), 2 * ratio / self.track_width_m), curvature)
 
     def _ramp(self, left, right, elapsed, previous_left_pct, previous_right_pct):
         max_step = self.ramp_pct_per_s * elapsed

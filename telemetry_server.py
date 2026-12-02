@@ -4,7 +4,7 @@ Telemetry & Control Server - Terminator Rover
 - Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (/dev/ttyAMA4), Motori MDDS30 (GPIO 23/19)
 - Streaming video USB su porte 8081/8082 e CSI su /camera/csi/stream
 - Logica di trazione progressiva: START_PCT 20%, STEP_PCT 10%
-- Watchdog di sicurezza a 1.0 secondo per arresto motori
+- Watchdog della teleoperazione a 2.6 secondi per arresto motori
 - Registrazione tracce GPS su /home/terminator/Documents/missions/
 - Serve Mappa Live (index.html), Widget (impostazioni_widgets.html) e Autopilota FPV (autopilota.html)
 """
@@ -20,6 +20,7 @@ from uuid import uuid4
 import asyncio
 import time
 from contextlib import ExitStack
+from pathlib import Path
 import subprocess
 import shutil
 import sqlite3
@@ -165,7 +166,7 @@ last_motor_command = "startup"
 last_motor_command_timestamp = time.time()
 is_dry_run = False
 last_heartbeat = time.monotonic()
-WATCHDOG_TIMEOUT = 1.0  # Arresto se nessun segnale per oltre 1.0 secondo
+WATCHDOG_TIMEOUT = 2.6
 teleop_ramp = MotorRamp(delay_s=0.3)
 teleop_owner = None
 
@@ -444,6 +445,7 @@ web_replay = WebReplay(
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
     manual_drive=apply_replay_manual_speeds,
+    log_dir=os.environ.get("ROVER_REPLAY_LOG_DIR") or Path(MISSIONS_DIR).parent / "replay-runs",
 )
 
 
