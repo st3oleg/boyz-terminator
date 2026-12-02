@@ -30,6 +30,12 @@ La coppia delle **14:42:19** è il riferimento Git da citare nelle prossime chat
 
 Procedure, limiti e file sono nella [guida Riproduzione](riproduzione-traccia.md) e nella [guida di calibrazione motori](calibrazione-motori-e-tracce.md).
 
-## Modifica locale successiva al riferimento
+## Versioni Rover pubblicate dopo il Codice 0
 
-Il passaggio a `/automatico.html` sul Raspberry conserva la richiesta di fermare Riproduzione e attende la conferma di rilascio della trazione. È una scelta esplicita di passaggio di modalità, verificata in simulazione. La sicura fisica mantiene la precedenza. Alla stesura di questo riferimento la modifica è locale, successiva ai commit delle 14:42:19 e da verificare sul Rover.
+| Push del 2 dicembre 2026, CET | Commit Rover | Modifiche |
+| --- | --- | --- |
+| **15:21:57** | `45901ca` | L'apertura di `/automatico.html` sul Raspberry richiede lo stop di Riproduzione e attende il rilascio della trazione. La sicura fisica mantiene la precedenza. |
+| **15:36:41** | `1692a35` | Rimossi i tetti fissi di 4 minuti per la traccia e 6 minuti con raccordo. Il tempo della corsa si calcola ancora dalla geometria e dalla crociera. |
+| **16:09:42** | `999bb722cae000aca56f74ff3145bbca69eeaa21` | Look-ahead nominale di 3 m, watchdog della teleoperazione a 2,6 s, recupero in curva con trazione anche sulla ruota interna e log JSONL separati. |
+
+Il commit Rover delle **16:09:42** è stato verificato con **62 test senza hardware**. L'anticipo della sterzata e il recupero sul terreno restano da verificare. [Guida Riproduzione](riproduzione-traccia.md)

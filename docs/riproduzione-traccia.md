@@ -59,7 +59,15 @@ Il tempo di corsa disponibile cresce con la lunghezza della traccia, la lunghezz
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
-Durante la riproduzione dall'HP il look-ahead nominale è di **3 m**. La distanza richiesta è di **3 m fino a 20°**, **1,5 m a 45°** e **0,5 m da 70°**. Il controllore interpola linearmente fra questi punti usando l'angolo del bersaglio nominale rispetto al muso. Se il bersaglio nominale è in curva, cerca un bersaglio in avanti che mostri già la svolta, mantenendo l'ordine dei campioni. La soglia di errore laterale è di 3 m sulla traccia e 1 m sul raccordo. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
+Durante la riproduzione dall'HP il Rover valuta l'angolo del bersaglio nominale a **3 m** rispetto al muso e interpola il look-ahead richiesto tra questi punti.
+
+| Angolo del bersaglio nominale | Look-ahead richiesto |
+| --- | ---: |
+| Fino a 20° | 3,0 m |
+| 45° | 1,5 m |
+| Da 70° | 0,5 m |
+
+La distanza nominale di 3 m mira a individuare prima le curve. Il controllore può poi cercare un altro bersaglio in avanti che mostri già la svolta, mantenendo l'ordine dei campioni. Il valore nel log è quello effettivamente scelto. La soglia di errore laterale è di 3 m sulla traccia e 1 m sul raccordo. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
 
 Sulla traccia, la riproduzione GNSS moltiplica per **1,2** la curvatura Pure Pursuit prima di convertirla nelle velocità delle due ruote. Questo aumenta la differenza tra ruota interna ed esterna. Restano applicati il limite di curvatura in marcia avanti, le capacità misurate delle ruote, il limite PWM e la rampa del profilo.
 
