@@ -4,6 +4,20 @@ from modules.motor_ramp import MotorRamp
 
 
 class MotorRampTest(unittest.TestCase):
+    def test_waits_until_latest_target_is_stable(self):
+        ramp = MotorRamp(delay_s=0.3)
+        ramp.retarget((0, 0), (20, 20), 0.0)
+        self.assertIsNone(ramp.output(0.1))
+        ramp.retarget((0, 0), (30, 30), 0.1)
+        self.assertIsNone(ramp.output(0.39))
+        self.assertEqual(ramp.output(0.9), (15, 15))
+
+    def test_stop_cancels_pending_target_before_it_moves(self):
+        ramp = MotorRamp(delay_s=0.3)
+        ramp.retarget((0, 0), (20, 20), 0.0)
+        ramp.cancel()
+        self.assertIsNone(ramp.output(1.0))
+
     def test_increase_and_decrease_take_one_second(self):
         ramp = MotorRamp()
         ramp.retarget((0, 20), (50, -20), 10.0)

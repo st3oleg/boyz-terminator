@@ -608,16 +608,13 @@ class WebReplay:
             reason = "Errore nel controllo della trazione"
             print(f"[REPLAY] {type(exc).__name__}: {exc}")
         finally:
-            try:
-                self.neutral()
-            finally:
-                tasks = [task for task in (presence_task, view_task) if task is not None]
-                for task in tasks:
-                    task.cancel()
-                try:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                finally:
-                    self.owner = None
+            tasks = [task for task in (presence_task, view_task) if task is not None]
+            for task in tasks:
+                task.cancel()
+            self.neutral()
+            # Video and presence cleanup can finish after the motors are neutral.
+            self.owner = None
+            await asyncio.gather(*tasks, return_exceptions=True)
         if session.guidance_input is not None:
             with suppress(ValueError, KeyError, TypeError):
                 session.guidance_frame = guidance_view_frame(*session.guidance_input)

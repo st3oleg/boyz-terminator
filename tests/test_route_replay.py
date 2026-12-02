@@ -321,15 +321,17 @@ class ActuationTests(unittest.TestCase):
              "rtk_status": "FIX", "fix_timestamp": stamp}
             for x, y, stamp in ((0, 0, 10), (0.25, 0, 10.5), (1.0, 0, 12), (1.0, 1, 14), (1.0, 2, 16))
         ]}, fence())
-        follower = RoverFollower(route, self.profile, adaptive=True)
         gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
-        imu = {"yaw": 0, "last_update": 100}
+        follower = RoverFollower(route, self.profile, adaptive=True, gnss_heading_only=True,
+                                 approach_reference=(0, gps))
+        imu = {}
         rtcm = {"connected": True, "age_seconds": 0.1}
         follower.align(gps, imu, rtcm, 100)
         with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
             _, result = follower.step(gps, imu, rtcm, 100, 0, 0.2)
         self.assertLess(result["lookahead_m"], 2.2)
         self.assertGreater(result["command_curvature_1pm"], 0)
+        self.assertAlmostEqual(result["command_curvature_1pm"], 1.2 * result["curvature_1pm"])
         self.assertAlmostEqual(result["recorded_speed_mps"], 0.5)
         self.assertAlmostEqual(commands.call_args.kwargs["speed_mps"], 0.5)
 

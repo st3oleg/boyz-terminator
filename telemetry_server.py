@@ -166,7 +166,7 @@ last_motor_command_timestamp = time.time()
 is_dry_run = False
 last_heartbeat = time.monotonic()
 WATCHDOG_TIMEOUT = 1.0  # Arresto se nessun segnale per oltre 1.0 secondo
-teleop_ramp = MotorRamp()
+teleop_ramp = MotorRamp(delay_s=0.3)
 teleop_owner = None
 
 # Stato Registrazione Filari GPS
@@ -831,6 +831,11 @@ async def ws_handler(request):
                     elif msg_type == "motor_step" and cmd_data.get("cmd", "").lower() not in (" ", "stop", "estop"):
                         cmd = cmd_data.get("cmd", "").lower()
                         if web_replay.owns_motors:
+                            if cmd_data.get("command_id") is not None:
+                                await ws.send_str(json.dumps({
+                                    "type": "command_ack", "command_id": cmd_data["command_id"],
+                                    "accepted": False, "detail": "Riproduzione in controllo della trazione. Attendi lo stop.",
+                                }))
                             continue
 
                         if cmd in ('w', 'arrowup'):

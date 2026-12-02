@@ -25,6 +25,7 @@ GEOFENCE = "GeofenceTOTALEprove.geojson"
 PERIOD_S = 0.2
 HOLD_TIMEOUT_S = 0.8
 MAX_WEB_CONTROL_GAP_S = 1.0
+WEB_STEERING_GAIN = 1.2
 MAX_MOTOR_RAMP_INTERVAL_S = 0.5
 WEB_TRACK_ERROR_M = 3.0
 WEB_APPROACH_ERROR_M = 1.0
@@ -417,6 +418,8 @@ class RoverFollower:
         curvature = result["curvature_1pm"]
         if self.adaptive and not self.approaching:
             maximum = math.nextafter(2.0 / self.motors.track_width_m, 0.0)
+            if self.gnss_heading_only:
+                curvature *= WEB_STEERING_GAIN
             curvature = max(-maximum, min(maximum, curvature))
             if recorded_speed is None:
                 speed *= max(0.4, result["lookahead_m"] / self.route.controller.lookahead_m)
