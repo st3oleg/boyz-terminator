@@ -12,7 +12,7 @@ Aggiornamento del 24 novembre 2026, dalle informazioni fornite in chat e dal cod
 
 ## Stato e obiettivi
 
-Il server Rover trasmette video e telemetria GPS/IMU; esistono programmi di prova separati per camere e LiDAR. La registrazione GPS avviata dall'interfaccia viene mantenuta in memoria durante la sessione e salvata all'arresto come JSON in `/home/terminator/Documents/missions/`. Il controllore da terminale usa Pure Pursuit per una tratta supervisionata, ma la corsa completa sul Rover fisico non è confermata. Monitor ostacoli integrato, mappa LiDAR persistente e protezione indipendente delle persone restano da realizzare o verificare.
+Il server Rover trasmette video e telemetria GPS/IMU. Esistono programmi di prova separati per camere e LiDAR. La registrazione GPS avviata dall'interfaccia viene mantenuta in memoria durante la sessione e poi salvata come JSON. Il 2 dicembre l'operatore ha riportato un primo giro ad anello in Riproduzione con Pure Pursuit e orientamento GNSS. Monitor ostacoli integrato, mappa LiDAR persistente e protezione indipendente delle persone restano da realizzare o verificare. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
 Obiettivi richiesti: riconoscere il profilo dei filari e aiutare la centratura; riconoscere persone, comprese persone ferme e distese; mostrare riquadri e punteggi di riconoscimento in una pagina di configurazione; costruire una mappa 2D LiDAR con strutture persistenti; associare dati dei sensori e mostrare avvisi all'operatore.
 

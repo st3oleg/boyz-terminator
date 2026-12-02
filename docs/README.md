@@ -4,6 +4,8 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 
 ## Documenti
 
+- Prima prova ad anello del 2 dicembre 2026 e versioni Git di riferimento. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
+
 - [Analisi del codice e dello storico](analisi-codice.md): componenti realmente presenti, differenze rispetto allo storico e vulnerabilità prioritarie.
 - [Studio di efficacia e fattibilità](fattibilita-efficacia.md): benefici possibili, limiti sul campo, valutazione economica e quadro normativo da verificare.
 - [Specifiche obiettivo e piano di sviluppo](specifica-e-piano.md): architettura proposta, requisiti da definire e fasi per arrivare a prove sicure.
@@ -20,7 +22,7 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 
 ## Sintesi
 
-Il repository fornisce telemetria e teleoperazione. Riceve NMEA e dati IMU, comanda due motori differenziali, trasmette video e registra tracce GPS con qualità RTK e diagnostica. Le correzioni RTCM arrivano su TCP privato dalla Base. Il controllore sperimentale da terminale collega Pure Pursuit a `MotorDriver` per una tratta in avanti supervisionata e legge un geofence locale. La pagina web offre l'anteprima. Il completamento di una corsa autonoma sul Rover fisico non è ancora confermato. Restano da realizzare o validare la pianificazione della copertura, il comando di un apparato di taglio e l'integrazione di sensori ostacolo.
+Il repository fornisce telemetria e teleoperazione. Riceve NMEA e dati IMU, comanda due motori differenziali, trasmette video e registra tracce GPS con qualità RTK e diagnostica. Le correzioni RTCM arrivano su TCP privato dalla Base. Riproduzione dall'HP avvia e supervisiona il controllore Pure Pursuit sul Raspberry, che verifica il geofence locale. L'operatore ha riportato un primo giro ad anello chiuso all'incirca il 2 dicembre 2026. Restano da realizzare o validare la pianificazione della copertura, il comando di un apparato di taglio e l'integrazione di sensori ostacolo. [Esito della prova](codice-0-inizio-dicembre.md)
 
 Requisito d'impiego richiesto: l'autonomia dovrà essere consentita solo entro i perimetri autorizzati; fuori da essi il robot potrà essere comandato solo manualmente. Prima di abilitare l'autonomia, i perimetri dovranno essere disponibili e verificati dal controllore a bordo, insieme a margini coerenti con errore GNSS, dimensioni del veicolo e distanza di arresto.
 

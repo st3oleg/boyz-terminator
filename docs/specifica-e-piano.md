@@ -4,6 +4,8 @@
 
 ## Obiettivo di prodotto
 
+Il primo traguardo di guida supervisionata è stato riportato il **2 dicembre 2026**, con un giro ad anello chiuso all'incirca. Restano da validare la ripetibilità, la precisione del percorso e le protezioni per l'impiego operativo. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
+
 Robot terrestre elettrico a guida automatica RTK per lo sfalcio controllato di erba nei campi e tra filari. La macchina deve poter percorrere una zona autorizzata, mantenere una copertura di taglio misurabile, arrestare trazione e attrezzo in caso di anomalia e consentire all'operatore di riprendere il controllo in sicurezza.
 
 Non fissare ancora valori di velocità, massa, superficie giornaliera, pendenza o autonomia: vanno derivati dall'uso agricolo previsto, dalla macchina e dalla valutazione dei rischi. Il limite di 5 km/h e gli altri numeri nello storico sono ipotesi, non requisiti validati né esenzioni normative.

@@ -409,6 +409,9 @@
         let currentCameraPreset = localStorage.getItem('terminator-camera-preset') || 'balanced';
         if (!CAMERA_PRESET_KEYS.includes(currentCameraPreset)) currentCameraPreset = 'balanced';
         let ws = null;
+        const automatico = location.pathname === '/automatico.html';
+        let takeoverComplete = !automatico;
+        let takeoverSocket = null;
         let currentMotorTrim = 0;
         let motorTrimStatusOverride = false;
         let isDryRun = false;
@@ -501,6 +504,15 @@
         }
 
         // --- WEBSOCKET TELEMETRIA & COMANDI ---
+        function requestAutomaticoTakeover() {
+            if (takeoverComplete || document.hidden || ws?.readyState !== WebSocket.OPEN || takeoverSocket === ws) return;
+            takeoverSocket = ws;
+            document.getElementById('command-latency-detail').innerText = 'Attendo il rilascio della trazione da Riproduzione…';
+            ws.send(JSON.stringify({type: 'automatico_takeover'}));
+        }
+
+        document.addEventListener('visibilitychange', requestAutomaticoTakeover);
+
         function connectWebSocket() {
             const loc = window.location;
             const wsProtocol = loc.protocol === "https:" ? "wss://" : "ws://";
@@ -514,6 +526,7 @@
             ws = new WebSocket(wsUrl);
 
             ws.onopen = () => {
+                requestAutomaticoTakeover();
                 dot.className = "w-2 h-2 rounded-full bg-emerald-400";
                 statusTxt.innerText = "ONLINE";
                 statusTxt.className = "text-[10px] font-bold text-emerald-400";
@@ -538,6 +551,10 @@
                         motorTrimStatusOverride = true;
                         motorTrimStatus.innerText = data.detail || (data.saved ? 'Trim salvato' : 'Trim attivo, non salvato');
                         motorTrimStatus.className = `text-[8px] text-right ${data.saved ? 'text-emerald-400' : 'text-rose-400'}`;
+                    }
+                    else if (data.type === "automatico_takeover_result" && automatico) {
+                        takeoverComplete = data.ok === true;
+                        document.getElementById('command-latency-detail').innerText = data.detail;
                     }
                     else if (data.type === "command_ack") {
                         const pending = pendingCommands.get(data.command_id);
@@ -737,6 +754,7 @@
         }
 
         function sendMotorCmd(cmd) {
+            if (!takeoverComplete) return;
             if (document.activeElement) document.activeElement.blur();
             if (ws?.readyState === WebSocket.OPEN && !document.hidden && document.hasFocus()) {
                 sendTrackedCommand({ type: "motor_step", cmd: cmd, speed: activeSpeed }, cmd.toUpperCase());

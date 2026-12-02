@@ -265,6 +265,12 @@ class WebReplay:
         manual_active = self.stop_manual(reason)
         return self.owner is not None or manual_active
 
+    async def wait_for_motor_release(self):
+        deadline = time.monotonic() + 2.0
+        while self.owns_motors and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        return not self.owns_motors
+
     @property
     def owns_motors(self):
         return self.owner is not None or self.manual_owner is not None

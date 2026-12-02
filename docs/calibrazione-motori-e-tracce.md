@@ -1,6 +1,6 @@
 # Calibrazione motori e dati delle tracce
 
-**Aggiornato:** 24 novembre 2026
+**Aggiornato:** 2 dicembre 2026. Le misure del 23 novembre restano il riferimento del profilo attuale.
 
 **Stato:** dopo la riparazione delle ruote sono stati registrati tre passaggi manuali in avanti con RTK FIX. Le misure a 30% e 50% sono alla base di `profilo_guida.json`. Il profilo è sperimentale e la risposta in guida automatica deve ancora essere verificata sul Rover fisico.
 
@@ -63,6 +63,8 @@ Le velocità SX e DX sono stime ottenute dalla velocità GNSS e dalla variazione
 La registrazione a 50% termina con uno `watchdog_stop`. L'operatore ha riferito di aver provato separatamente il pulsante fisico tre volte. Il profilo riporta la sua conferma. La registrazione GNSS a circa 1 Hz non consente di misurare con precisione la distanza di arresto del pulsante.
 
 ## Ricavare una curva velocità/comando
+
+Il 2 dicembre l'operatore ha riportato le acquisizioni `cal_50_avanti`, `cal_50_indietro`, `cal_90_avanti` e `cal_90_indietro`. Ha osservato che il motore sinistro a volte restava fermo. Le acquisizioni vanno analizzate prima di cambiare il profilo e il gradino al 90% è fuori dal tetto del profilo attuale. Durante il passaggio al manuale dopo il giro ad anello, la causa individuata dall'operatore era la sicura fisica ancora inserita. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
 `tools/analyze_motor_calibration.py` crea un CSV diagnostico con velocità mediana, minima e massima per livello motore. Calcola la velocità dallo spostamento fra posizioni GNSS consecutive e dai timestamp del fix; non usa la velocità istantanea del ricevitore.
 

@@ -708,6 +708,17 @@ async def ws_handler(request):
                         if ws is teleop_owner:
                             last_heartbeat = time.monotonic()
 
+                    elif msg_type == "automatico_takeover":
+                        reason = "Arresto dalla teleoperazione"
+                        if not web_replay.stop(reason):
+                            stop_all_motors()
+                        ok = await web_replay.wait_for_motor_release()
+                        await ws.send_str(json.dumps({
+                            "type": "automatico_takeover_result", "ok": ok,
+                            "detail": ("Riproduzione fermata. Comandi disponibili." if ok else
+                                       "Trazione ancora occupata. Usa STOP e ricarica Automatico."),
+                        }))
+
                     elif msg_type == "replay_history":
                         history = await asyncio.to_thread(list_mission_history, MISSIONS_DIR)
                         await ws.send_str(json.dumps({"type": "replay_history_result", "history": history}))

@@ -20,6 +20,8 @@ Le USB vengono rilevate prima tramite i link `/dev/v4l/by-id/*index0*`, poi tram
 
 ## Cinque preset EMEET
 
+Il **2 dicembre 2026** entrambe le EMEET mostravano `NO SIGNAL`. Le richieste Tailscale agli endpoint USB rispondevano, ma lo stato `/state` indicava `online: false` e `captured_fps: 0` per entrambe. La CSI forniva un fotogramma. Il problema risultava nella cattura USB sul Raspberry. La causa esatta e il ripristino delle EMEET restano da verificare. Per controllare a bordo, leggi `http://127.0.0.1:8081/state` e `http://127.0.0.1:8082/state`. [Riferimento della sessione](codice-0-inizio-dicembre.md)
+
 Il cursore **Immagine** di Autopilota agisce sulle due USB, non sulla CSI. I tre livelli originali sono rimasti invariati; due estremi sono stati aggiunti:
 
 | Livello | Esposizione richiesta (`exposure_time_absolute`) | Gain richiesto |

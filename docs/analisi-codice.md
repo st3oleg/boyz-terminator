@@ -1,6 +1,6 @@
 # Analisi del codice e dello storico
 
-**Stato aggiornato:** 24 novembre 2026. L'analisi distingue il server di teleoperazione dal controllore sperimentale `modules/follow_route.py`; il completamento di una corsa sul Rover fisico non è confermato.
+**Fotografia del 24 novembre 2026.** Il perimetro esaminato e le tabelle descrivono quella versione. Il 2 dicembre l'operatore ha riportato un primo giro ad anello con Riproduzione dall'HP. Per il risultato e i riferimenti Git, consulta il [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md).
 
 ## Perimetro esaminato
 

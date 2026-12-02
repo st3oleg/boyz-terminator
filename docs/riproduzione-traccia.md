@@ -1,6 +1,6 @@
 # Riproduzione traccia
 
-**Aggiornato il 2 dicembre 2026.** La guida descrive il codice dei due repository. Le prove riportate dall'operatore hanno confermato l'avvio dalla pagina e hanno evidenziato arresti in curva, per mancato movimento, per scadenza della presenza e per velocità GNSS. Il completamento di un giro con l'ultima versione resta da confermare in campo.
+**Aggiornato il 2 dicembre 2026.** Nel pomeriggio l'operatore ha riportato il primo giro ad anello chiuso all'incirca con la riproduzione dall'HP. Il registro del Codice 0 conserva l'esito, i push e le modifiche successive da collaudare. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
 ## Prova dalla pagina Riproduzione dell'HP
 
@@ -46,6 +46,8 @@ sudo journalctl -u terminator-rover.service --since today --no-pager | grep -F '
 ```
 
 ## Riprendere dopo un arresto
+
+Aprire `/automatico.html` sul Raspberry richiede lo stop della riproduzione e il rilascio della trazione. Attendi **Comandi disponibili** prima di usare i comandi motore. Il passaggio lascia disponibile il punto di ripresa della missione, se già acquisito.
 
 Dopo un arresto, **Riprendi traccia** usa l'ultimo avanzamento confermato. Il Rover verifica due nuovi FIX a motori fermi e calcola il raccordo dalla posa ferma confermata. Cerca un punto distante almeno 1 m dalla posa attuale, entro i successivi 3,2 m lungo la traccia. L'orientamento salvato resta utilizzabile se è recente e lo spostamento a fine arresto è compatibile con la direzione salvata. Se sposti il Rover con comandi manuali, ripeti la misura GNSS mantenendo la missione selezionata. Se cade il WebSocket, **Collega Rover** recupera il punto di ripresa in memoria per un massimo di 10 minuti. Al settimo arresto automatico della stessa missione la pagina mostra un avviso.
 
