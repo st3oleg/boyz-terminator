@@ -35,6 +35,7 @@ STRAIGHT_ENTRY_RADIUS_M = 3.0
 ENTRY_RADII_M = (0.1, 0.2, 0.5, STRAIGHT_ENTRY_RADIUS_M)
 SECONDS_PER_DAY = 86400
 MAX_FIX_CLOCK_DIFFERENCE_S = 1.5
+GNSS_HEADING_MIN_DISPLACEMENT_M = 0.10
 RESUME_MIN_DISTANCE_M = 1.0
 RESUME_MAX_ADVANCE_M = 3.2
 RESUME_JOIN_RADIUS_M = 0.5
@@ -241,7 +242,7 @@ class RoverFollower:
         if stamp <= self.heading_fix["last_update"]:
             return
         east, north = latlon_to_local_xy(gps["lat"], gps["lon"], self.heading_fix["lat"], self.heading_fix["lon"])
-        if math.hypot(east, north) < 0.30:
+        if math.hypot(east, north) < GNSS_HEADING_MIN_DISPLACEMENT_M:
             return
         heading = math.degrees(math.atan2(north, east))
         if abs(angle_delta(heading - self.gnss_heading_deg)) >= 90:

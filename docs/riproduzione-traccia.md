@@ -6,7 +6,7 @@
 
 Con HP e Rover aggiornati, la pagina usa lo stesso collegamento Tailscale di Autopilota. Per la trazione servono il profilo misurato `profilo_guida.json` e `Geofencing/GeofenceTOTALEprove.geojson` a bordo. Scegli sull'HP lo stesso perimetro, con gli stessi vertici. Prima della prova verifica il margine di arresto sul campo, scollega l'apparato di taglio e tieni accessibile l'arresto fisico. Il monitor ostacoli a bordo resta indisponibile.
 
-1. Scegli una missione dall'archivio HP e il geofence presente anche a bordo, per esempio `GeofenceTOTALEprove`. La mappa mostra la partenza e l'arrivo. Per accorciare o prolungare la traccia, apri **Modifica traccia**, usa **Ritaglia** o **Linea** e conferma con **Salva copia**. Usa la copia salvata per la validazione. [Pagina Riproduzione](https://stefano-hp-notebook.taildc6798.ts.net/riproduzione.html)
+1. Dalla Mappa Live apri **Gestione**. Scegli una missione dall'archivio HP e il geofence presente anche a bordo, per esempio `GeofenceTOTALEprove`. La mappa mostra la partenza e l'arrivo. Per accorciare o prolungare la traccia, apri **Modifica traccia**, usa **Ritaglia** o **Linea** e conferma con **Salva copia**. Usa la copia salvata per la validazione. Premi **Conferma e vai a Riproduzione** per portare missione e geofence nella plancia. [Pagina Gestione](https://stefano-hp-notebook.taildc6798.ts.net/gestione.html)
 2. Premi **Collega Rover** e allinea il Rover verso l'inizio della missione. Un tocco su **WASD** o sui pulsanti imposta subito il gradino, come in Autopilota. Il valore resta impostato al rilascio. I motori aspettano 0,3 s di stabilità della richiesta, poi raggiungono il gradino con una rampa di 1 s. Fermati con **Spazio** o **STOP manuale** prima di premere **Misura orientamento GNSS**. Durante la misura tieni premuto **Avanti** o **W** e percorri almeno 1 m in rettilineo. Il rilascio o il termine dei dieci secondi ferma la trazione. Attendi i due nuovi FIX RTK a motori fermi e la spunta verde.
 3. La tolleranza di ingresso nella traccia è di 5 m. Il raccordo può iniziare più lontano.
 4. Con il Rover ancora fermo, premi **Valida con la posizione attuale del Rover**. Il raccordo valido compare tratteggiato in arancione. Le spunte indicano l'esito di posizione e orientamento. Il pannello **Riproduzione supervisionata** mostra collegamento, traccia, geofence, profilo, RTK, RTCM, orientamento GNSS e raccordo. In caso di blocco, leggi il controllo in rosso o il motivo sotto il pulsante.
@@ -71,7 +71,7 @@ La distanza nominale di 3 m mira a individuare prima le curve. Il controllore pu
 
 Sulla traccia, la riproduzione GNSS moltiplica per **1,2** la curvatura Pure Pursuit prima di convertirla nelle velocità delle due ruote. Questo aumenta la differenza tra ruota interna ed esterna. Restano applicati il limite di curvatura in marcia avanti, le capacità misurate delle ruote, il limite PWM e la rampa del profilo.
 
-Il controllore aggiorna l'orientamento dopo almeno 30 cm di spostamento fra FIX distinti. A bassa velocità mantiene l'ultima direzione osservata. Il GNSS a singola antenna misura la direzione dello spostamento e non può osservare una rotazione sul posto. Se il bersaglio rimane dietro, ferma la riproduzione e riallinea il Rover manualmente prima di ripetere la misura. Gli arresti compaiono nel journal con prefisso `[REPLAY]`. Dopo il neutro, il Rover restituisce il controllo alla guida manuale. Autopilota segnala un comando rifiutato quando la riproduzione ha ancora la trazione.
+Il controllore aggiorna l'orientamento quando un nuovo FIX valido e recente dista almeno **10 cm** dal FIX usato per l'ultima stima. Fino a quel momento mantiene l'ultima direzione osservata. Una distanza più breve permette aggiornamenti con meno spostamento e rende la stima più sensibile alla dispersione dei FIX. Il GNSS a singola antenna misura la direzione dello spostamento e non può osservare una rotazione sul posto. Se il bersaglio rimane dietro, ferma la riproduzione e riallinea il Rover manualmente prima di ripetere la misura. Gli arresti compaiono nel journal con prefisso `[REPLAY]`. Dopo il neutro, il Rover restituisce il controllo alla guida manuale. Autopilota segnala un comando rifiutato quando la riproduzione ha ancora la trazione.
 
 La velocità richiesta sulla traccia segue la velocità registrata per segmento, calcolata dalla distanza e dai tempi dei FIX. Se questi dati mancano o sono incoerenti, usa la velocità RMC registrata, se disponibile. Con una velocità registrata valida, accorciare il look-ahead non riduce di per sé la velocità richiesta. Rampa, arresto alla meta, controlli della velocità e capacità delle ruote in curva si applicano sempre. Sui tratti senza dati di velocità usa la crociera di profilo e, in rettilineo, il PWM registrato se disponibile. Se lo spostamento GNSS non raggiunge 20 cm per 1,5 s, aumenta il PWM della ruota più veloce verso almeno il 40%, conservando il rapporto di sterzata. Se la posa resta ferma, dopo 3 s richiede il massimo consentito dal profilo e termina la corsa dopo 6 s senza progresso. Il profilo attuale consente al massimo il 50% per lato.
 
@@ -95,13 +95,13 @@ Sul Raspberry, a Rover fermo, scarica gli aggiornamenti di `main` già pubblicat
 cd /home/terminator/Documents &&
 git pull --ff-only origin main &&
 git log -1 --oneline &&
-python3 -B -c 'from modules.web_replay import PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S; print(PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S)' &&
+python3 -B -c 'from modules.follow_route import GNSS_HEADING_MIN_DISPLACEMENT_M; from modules.web_replay import PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S; print(PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S, GNSS_HEADING_MIN_DISPLACEMENT_M)' &&
 sudo systemctl start terminator-rover.socket &&
 sudo systemctl restart terminator-rover.service &&
 curl -fsS --max-time 10 http://127.0.0.1:8080/healthz
 ```
 
-Il controllo del modulo stampa `terminator-replay-v3 5.0 2.0` con i valori di questa versione. Se compare `ModuleNotFoundError`, verifica che `git remote -v` mostri il repository Rover e che il checkout contenga `modules/web_replay.py`. La risposta `{"status": "ready"}` conferma che il servizio risponde. Aggiorna anche il checkout HP e ricostruisci l'Hub.
+Il controllo del modulo stampa `terminator-replay-v3 5.0 2.0 0.1` con i valori di questa versione. Se compare `ModuleNotFoundError`, verifica che `git remote -v` mostri il repository Rover e che il checkout contenga `modules/web_replay.py`. La risposta `{"status": "ready"}` conferma che il servizio risponde. Aggiorna anche il checkout HP e ricostruisci l'Hub.
 
 ## Storico nelle pagine locali del Rover e del PC
 

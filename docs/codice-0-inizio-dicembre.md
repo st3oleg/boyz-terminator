@@ -39,3 +39,20 @@ Procedure, limiti e file sono nella [guida Riproduzione](riproduzione-traccia.md
 | **16:09:42** | `999bb722cae000aca56f74ff3145bbca69eeaa21` | Look-ahead nominale di 3 m, watchdog della teleoperazione a 2,6 s, recupero in curva con trazione anche sulla ruota interna e log JSONL separati. |
 
 Il commit Rover delle **16:09:42** è stato verificato con **62 test senza hardware**. L'anticipo della sterzata e il recupero sul terreno restano da verificare. [Guida Riproduzione](riproduzione-traccia.md)
+
+## Punto di ripresa per il 3 dicembre 2026
+
+Il riferimento della prima prova rimane la coppia delle 14:42:19 del 2 dicembre. Il lavoro per la nuova web app parte dalle versioni successive, documentate qui e nella [guida Hub](https://github.com/st3oleg/HP-linux/blob/main/docs/hub-dispositivi.md#punto-di-ripresa-per-la-web-app).
+
+- **Rover** · Dopo l'aggiornamento della guida in `a539b62`, la soglia per aggiornare la direzione GNSS è scesa da 30 a 10 cm tra il nuovo FIX e quello usato per la stima precedente. La misura iniziale resta GNSS in rettilineo. Il Pure Pursuit ricalcola il bersaglio a ogni ciclo con l'ultima direzione disponibile. Verifica senza hardware della soglia a 10 cm, 61 test passati. La stabilità a bassa velocità e l'anticipo della svolta restano da misurare sul Rover.
+- **HP** · `f1ac491` introduce il passaggio da Gestione alla plancia Riproduzione. Gestione sceglie o modifica traccia e geofence. La plancia raccoglie mappa, vista 3D, PWM e comandi WASD, validazioni e stato. Il browser usa il WebSocket del Rover. Il Raspberry Rover esegue la guida e i controlli d'arresto.
+- **Antenna** · RTCM su TCP 5000 e stato Base su HTTP 8080 appartengono a due flussi distinti. La presenza della Base nell'Hub segnala che l'Hub la raggiunge. Per il requisito di guida conta l'età delle correzioni ricevute dal Rover. La [guida Antenna](https://github.com/st3oleg/boyz-antenna/blob/main/README.md) conserva anche le priorità Wi-Fi e la verifica della persistenza con overlayroot.
+
+### Dati da raccogliere per la prossima prova
+
+- Conserva il JSON della missione, il JSONL della singola riproduzione, l'ora e i commit installati. Il log separato in `replay-runs/` mette in relazione FIX, direzione, look-ahead, bersaglio, errore laterale, curvatura, recupero, PWM SX/DX e motivo dell'arresto. Annota se il problema avviene sulla traccia o sul raccordo e dove entra in curva. Usa un percorso persistente per i log se il Raspberry usa overlayroot.
+- Lo Scatter riportato dall'operatore a Rover fermo aveva il 50% dei punti entro 1 cm e il 96% entro 2 cm. La misura descrive la ripetibilità della posizione. Per la direzione a 10 cm serve osservare i FIX e la traiettoria in marcia, soprattutto nelle curve lente.
+- Durante la calibrazione sono state nominate quattro registrazioni, `cal_50_avanti`, `cal_50_indietro`, `cal_90_avanti` e `cal_90_indietro`. L'operatore ha osservato che talvolta si ferma la ruota sinistra. Il PWM nel log rappresenta il comando al driver. Controlla se è arrivato a zero o è rimasto attivo e confronta l'ora con gli eventi del kernel. In una prova è comparso `Undervoltage detected!` sul Raspberry.
+- Distingui la teleoperazione, con watchdog da 2,6 s, dalla riproduzione automatica dall'HP, con risposta di presenza entro 0,8 s e watchdog da 2 s. La schermata può perdere il primo piano durante la riproduzione finché arrivano risposte valide. **Spazio** mette in pausa, **Riprendi traccia** ricalcola l'ingresso e **STOP** o **Esc** termina.
+
+Per tabelle, parametri correnti e procedura da terminale, vedi [Riproduzione traccia](riproduzione-traccia.md).

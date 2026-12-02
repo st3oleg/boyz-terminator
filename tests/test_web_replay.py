@@ -202,9 +202,13 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                                   self.replay.fence_path, resume_from_m=2)
         follower.align(*snapshot)
         gps, _, _, now = snapshot
-        later = {**gps, "last_update": now + 1, "lon": self.longitude_at(3.12),
-                 "lat": self.latitude + math.degrees(0.20 / EARTH_RADIUS_M)}
+        small_move = {**gps, "last_update": now + 0.5, "lon": self.longitude_at(2.76),
+                      "lat": self.latitude + math.degrees(0.02 / EARTH_RADIUS_M)}
+        later = {**gps, "last_update": now + 1, "lon": self.longitude_at(2.84),
+                 "lat": self.latitude + math.degrees(0.06 / EARTH_RADIUS_M)}
         follower.update_gnss_heading({**later, "last_update": gps["last_update"]}, now)
+        self.assertEqual(follower.heading_deg({}), 0)
+        follower.update_gnss_heading(small_move, now + 0.5)
         self.assertEqual(follower.heading_deg({}), 0)
         follower.update_gnss_heading(later, now + 1)
         self.assertAlmostEqual(follower.heading_deg({}), 26.565, places=2)
