@@ -1,6 +1,6 @@
 # Documentazione Terminator
 
-Questa documentazione descrive il repository e il percorso verso un robot RTK per lo sfalcio. La valutazione iniziale è del 12 novembre 2026. Le guide di calibrazione e riproduzione sono aggiornate al 24 novembre 2026 e includono i dati delle prove manuali del 23 novembre.
+Questa documentazione descrive il repository e il percorso verso un robot RTK per lo sfalcio. La valutazione iniziale è del 12 novembre 2026. La guida di calibrazione include i dati delle prove manuali del 23 novembre. La guida di riproduzione include gli aggiornamenti della pagina HP e del Rover del 2 dicembre.
 
 ## Documenti
 
@@ -13,7 +13,7 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 - [Fase 1 dell'hub Ubuntu](fase-1-hub-ubuntu.md): flussi verificati, volume dei JSON, misure di rete da eseguire e contratto dati proposto.
 - [Fase 2 dell'hub Ubuntu](fase-2-hub-ubuntu.md): avvio di API, PostgreSQL e dashboard, prova con dispositivi simulati e verifica del ripristino.
 - [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md): trim differenziale, misure con le ruote riparate e profilo PWM per Pure Pursuit.
-- [Riproduzione traccia](riproduzione-traccia.md): registrazione, anteprima web, andata e raccordo da terminale, risultati di simulazione e stato della prova reale.
+- Preparazione e avvio dall'HP, soglie di arresto, ripresa, Vista di guida e procedura da terminale. [Riproduzione traccia](riproduzione-traccia.md)
 - [Video, telemetria e rete](video-telemetria-e-rete.md): camere USB/CSI, cinque preset, significato di PING e RTT, diagnosi di latenza e versioni Git discusse.
 - [Visione, LiDAR e fusione sensori](gap-visione-lidar-fusione.md): configurazione riferita e funzioni ancora da progettare o verificare.
 - [Piano di unificazione del rilievo](piano-unificazione-rilievo.md): proposta storica per GCS, Rover e Base, distinta dal software già implementato.

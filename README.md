@@ -88,9 +88,11 @@ python3 /home/terminator/Documents/tools/analyze_motor_calibration.py /home/term
 
 Il programma calcola la velocità dallo spostamento tra posizioni GNSS consecutive e usa solo intervalli FIX con dry-run spento, trim zero, comandi uguali sui due lati e comando stabile da almeno 2 secondi. Produce velocità mediana/minima/massima per livello di potenza. Il CSV è diagnostico e non viene caricato automaticamente dal controllo. `Fix_1.json` precede il salvataggio delle potenze; le nuove prove a 30% e 50% sono state usate per costruire manualmente il profilo sperimentale `profilo_guida.json`. La guida completa è in [docs/calibrazione-motori-e-tracce.md](docs/calibrazione-motori-e-tracce.md).
 
-## Riproduzione supervisionata da terminale
+## Riproduzione supervisionata
 
-Il modulo `modules.follow_route` sul Raspberry usa Pure Pursuit e `profilo_guida.json`. La prova attuale seleziona il tratto in avanti di `MappaComandoGiusta_1795443596.json` fino al punto 46. Può raggiungere la partenza con un raccordo se il Rover è ancora nella posa finale di una registrazione di riferimento valida. La pagina **Riproduzione** rimane la postazione di anteprima. I comandi, i requisiti e lo stato del collaudo sono nella [guida di riproduzione](docs/riproduzione-traccia.md#controllore-locale-sul-raspberry).
+La pagina **Riproduzione** dell'HP permette di scegliere o modificare una missione, misurare l'orientamento, validare la posa e avviare o riprendere la guida. Il Raspberry applica Pure Pursuit, il profilo motori e i controlli di arresto. La [guida di riproduzione](docs/riproduzione-traccia.md) descrive i passaggi, le soglie e la diagnosi.
+
+Il controllore da terminale `modules.follow_route` usa lo stesso profilo `profilo_guida.json` e ha una procedura e soglie proprie. L'esempio seleziona il tratto in avanti di `MappaComandoGiusta_1795443596.json` fino al punto 46. [Controllore locale sul Raspberry](docs/riproduzione-traccia.md#controllore-locale-sul-raspberry)
 
 ## Programmi di test
 

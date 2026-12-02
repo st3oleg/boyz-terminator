@@ -76,6 +76,20 @@ class RouteReplayTests(unittest.TestCase):
         self.assertGreater(target[0], 0)
         self.assertLess(abs(error), 90)
 
+    def test_adaptive_lookahead_keeps_the_approaching_turn_in_the_target(self):
+        track = OrderedRoute([(0, 0), (1, 0), (1, 3)])
+        target, distance, error = track.adaptive_target((0, 0), 0, 2.2)
+        self.assertGreater(distance, 1)
+        self.assertGreater(target[1], 0.2)
+        self.assertGreaterEqual(error, 12)
+
+    def test_behind_target_explains_why_pivot_requires_reverse_calibration(self):
+        live = {**self.live, "imu_yaw_deg": 180, "adaptive": True}
+        self.assertIn("retromarcia", self.route.guidance(**live, ordered=OrderedRoute(self.route.path))["reason"])
+        self.assertTrue(self.route.guidance(
+            **live, ordered=OrderedRoute(self.route.path), allow_pivot=True,
+        )["pivot_required"])
+
     def test_web_cross_track_limit_does_not_change_default(self):
         lat = ORIGIN_LAT + math.degrees(1.2 / EARTH_RADIUS_M)
         live = {**self.live, "lat": lat}
@@ -298,6 +312,26 @@ class ActuationTests(unittest.TestCase):
         follower.previous = (48, 48)
         command, _ = follower.step(gps, imu, rtcm, 100, 0, 0.2)
         self.assertEqual(command, (50, 50))
+
+    def test_speed_in_a_bend_comes_from_recorded_fixes_without_lookahead_penalty(self):
+        meters_per_degree = EARTH_RADIUS_M * math.pi / 180
+        scale_lon = meters_per_degree * math.cos(math.radians(ORIGIN_LAT))
+        route = RouteReplay({"points": [
+            {"lat": ORIGIN_LAT + y / meters_per_degree, "lon": ORIGIN_LON + x / scale_lon,
+             "rtk_status": "FIX", "fix_timestamp": stamp}
+            for x, y, stamp in ((0, 0, 10), (0.25, 0, 10.5), (1.0, 0, 12), (1.0, 1, 14), (1.0, 2, 16))
+        ]}, fence())
+        follower = RoverFollower(route, self.profile, adaptive=True)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(gps, imu, rtcm, 100)
+        with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
+            _, result = follower.step(gps, imu, rtcm, 100, 0, 0.2)
+        self.assertLess(result["lookahead_m"], 2.2)
+        self.assertGreater(result["command_curvature_1pm"], 0)
+        self.assertAlmostEqual(result["recorded_speed_mps"], 0.5)
+        self.assertAlmostEqual(commands.call_args.kwargs["speed_mps"], 0.5)
 
     def test_route_steers_and_stops_at_goal(self):
         commands = self.drive("Meta raggiunta")

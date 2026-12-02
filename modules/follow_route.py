@@ -375,17 +375,20 @@ class RoverFollower:
             raise RouteStop("Rover fermo nonostante il comando di trazione" + detail)
 
         remaining = max(result["goal_distance_m"], result.get("remaining_route_m", 0))
-        speed = self.cruise * (1.0 if self.approaching else min(1.0, remaining / 1.5))
+        recorded_speed = (self.route.recorded_speed_near(self.ordered)
+                          if self.adaptive and not self.approaching else None)
+        speed = (self.cruise if recorded_speed is None else recorded_speed)
+        speed *= 1.0 if self.approaching else min(1.0, remaining / 1.5)
         curvature = result["curvature_1pm"]
         if self.adaptive and not self.approaching:
             maximum = math.nextafter(2.0 / self.motors.track_width_m, 0.0)
             curvature = max(-maximum, min(maximum, curvature))
-            # Slow down for short lookaheads, keeping the inside wheel at or above zero.
-            speed *= max(0.4, result["lookahead_m"] / self.route.controller.lookahead_m)
+            if recorded_speed is None:
+                speed *= max(0.4, result["lookahead_m"] / self.route.controller.lookahead_m)
         traction_pct = 0
         if self.adaptive:
             recorded_pwm = 0 if self.approaching else (self.route.recorded_pwm_near(self.ordered) or 0)
-            if remaining > 1.5 and abs(bearing_error) <= 20:
+            if recorded_speed is None and remaining > 1.5 and abs(bearing_error) <= 20:
                 traction_pct = recorded_pwm
             if stalled_for >= 1.5:
                 traction_pct = max(traction_pct, recorded_pwm, 40)
@@ -399,7 +402,8 @@ class RoverFollower:
                 if measured is not None and measured > slowdown:
                     ratio = (limit - measured) / (limit - slowdown)
                     speed_ceiling = min(speed_ceiling, self.max_speed * max(0.0, ratio))
-            result.update(gnss_speed_mps=ground_speed, fix_speed_mps=fix_speed, speed_ceiling_mps=speed_ceiling)
+            result.update(gnss_speed_mps=ground_speed, fix_speed_mps=fix_speed, speed_ceiling_mps=speed_ceiling,
+                          recorded_speed_mps=recorded_speed)
         command = self.motors.commands(
             speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
             previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],

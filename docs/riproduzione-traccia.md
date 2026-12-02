@@ -1,38 +1,86 @@
-# Riproduzione traccia: stato e criteri di abilitazione
+# Riproduzione traccia
 
-**Aggiornato il 1 dicembre 2026.** Il 30 novembre il Raspberry ha ricevuto il commit `661167d` e il comando di riavvio del servizio è terminato senza errori. L'operatore ha aggiornato anche l'HP. La persistenza dell'aggiornamento dopo un riavvio con protezione della memoria attiva e il collaudo in campo restano da verificare.
+**Aggiornato il 2 dicembre 2026.** La guida descrive il codice dei due repository. Le prove riportate dall'operatore hanno confermato l'avvio dalla pagina e hanno evidenziato arresti in curva, per mancato movimento, per scadenza della presenza e per velocità GNSS. Il completamento di un giro con l'ultima versione resta da confermare in campo.
 
 ## Prova dalla pagina Riproduzione dell'HP
 
 Con HP e Rover aggiornati, la pagina usa lo stesso collegamento Tailscale di Autopilota. Per la trazione servono il profilo misurato `profilo_guida.json` e `Geofencing/GeofenceTOTALEprove.geojson` a bordo. Scegli sull'HP lo stesso perimetro, con gli stessi vertici. Prima della prova verifica il margine di arresto sul campo, scollega l'apparato di taglio e tieni accessibile l'arresto fisico. Il monitor ostacoli a bordo resta indisponibile.
 
-1. Aprire [Riproduzione](https://stefano-hp-notebook.taildc6798.ts.net/riproduzione.html) e scegliere `MappaComandoGiusta_1795443596.json` e `GeofenceTOTALEprove`. Mappa Live evidenzia il geofence in arancione nello stesso browser. Per togliere l'evidenziazione, deselezionare il geofence in Riproduzione.
-2. Allinea il Rover verso la partenza e il primo tratto della missione con **Comandi manuali** nella stessa pagina. Collega il Rover e tieni premuta una direzione. Premi **Misura orientamento GNSS**, poi tieni premuto **Avanti** per la misura in rettilineo. Al termine dei dieci secondi il comando manuale si ferma. Attendi la spunta verde. Il Rover usa due nuove posizioni RTK FIX consecutive con i motori a zero per confermare la posa finale.
+1. Scegli una missione dall'archivio HP e il geofence presente anche a bordo, per esempio `GeofenceTOTALEprove`. La mappa mostra la partenza e l'arrivo. Per accorciare o prolungare la traccia, apri **Modifica traccia**, usa **Ritaglia** o **Linea** e conferma con **Salva copia**. Usa la copia salvata per la validazione. [Pagina Riproduzione](https://stefano-hp-notebook.taildc6798.ts.net/riproduzione.html)
+2. Premi **Collega Rover** e allinealo verso l'inizio della missione con **Comandi manuali** sulla stessa pagina. Tieni premuto un pulsante di direzione o un tasto **WASD** per muoverti e rilascialo per fermarti. I tasti WASD sono inattivi nei campi di testo e nei selettori. Premi **Misura orientamento GNSS**, poi tieni premuto **Avanti** o **W** e percorri almeno 1 m in rettilineo durante i dieci secondi della misura. Al termine il comando manuale si ferma. Attendi la spunta verde. Il Rover conferma la posa finale con due nuovi RTK FIX a motori fermi.
 3. La tolleranza di ingresso nella traccia è di 5 m. Il raccordo può iniziare più lontano.
 4. Con il Rover ancora fermo, premi **Valida con la posizione attuale del Rover**. Il raccordo valido compare tratteggiato in arancione. Le spunte indicano l'esito di posizione e orientamento. Il pannello **Riproduzione supervisionata** mostra anche collegamento, traccia, geofence, profilo, RTK, RTCM, IMU e raccordo. In caso di blocco, leggi il controllo in rosso o il motivo sotto il pulsante.
-5. Premi **Avvia riproduzione** una volta. Premi **STOP** oppure **Esc** per terminare. La corsa prosegue con la scheda in secondo piano finché il browser risponde al Rover. Se chiudi la pagina o il collegamento si interrompe, la riproduzione si ferma.
+5. Premi **Avvia riproduzione** una volta. Premi **STOP** oppure **Esc** per terminare. La corsa prosegue con la scheda in secondo piano finché il browser risponde al Rover. Se chiudi la pagina o il collegamento si interrompe, la riproduzione si ferma. Il browser mostra un avviso se rileva un'interruzione prolungata di 2 s. L'arresto a bordo segue i propri tempi di controllo.
+
+La **Vista di guida** mostra il Rover, la traccia vicina in azzurro e una freccia gialla che segue la curvatura comandata verso il bersaglio Pure Pursuit. Usa il modello del telaio di Webots semplificato. A fine corsa conserva l'ultimo fotogramma e mostra il motivo dell'arresto.
+
+## Controlli di arresto dalla pagina HP
+
+| Controllo | Quando scatta |
+| --- | --- |
+| Operatore o fine corsa | **STOP**, **Esc**, arrivo entro **0,5 m** dalla meta con al massimo **0,5 m** di traccia residua, oppure tempo di prova esaurito. Il tempo è calcolato dalla lunghezza del percorso e dalla velocità di crociera. |
+| Collegamento e presenza | Il WebSocket si chiude, l'invio va in timeout o passano oltre **2 s** dall'invio dell'ultima richiesta con risposta valida. Ogni risposta deve arrivare entro **0,8 s**. |
+| RTK FIX | FIX perso, posizione non valida o dato più vecchio di **1,5 s**. La guida si ferma anche su ora GNSS non valida, timestamp non crescente o differenza oltre **1,5 s** tra l'intervallo tra FIX misurato dal GNSS e quello di ricezione. |
+| Correzioni RTCM | Collegamento disconnesso o correzione mancante o più vecchia di **4 s**. |
+| IMU e coerenza della direzione | Yaw mancante o più vecchio di **0,5 s**, direzione GNSS incompatibile con l'IMU o spostamento inatteso lungo il raccordo. |
+| Geofence | Posa fuori dal geofence, margine dal bordo insufficiente o margine di arresto calcolato insufficiente. Il profilo attuale usa un margine di base di **2 m**. |
+| Errore laterale | Oltre **3 m** dalla traccia o **1 m** dal raccordo. |
+| Ingresso e bersaglio | Il Rover arriva al punto d'ingresso con orientamento incompatibile, oppure manca un bersaglio raggiungibile in avanti e il profilo non consente il recupero con rotazione sul posto. |
+| Velocità GNSS RMC | Una lettura recente supera **2,00 m/s** o riporta una velocità negativa. La trazione inizia a ridursi da **1,00 m/s**. |
+| Velocità tra due FIX | La stima supera **0,50 m/s**. La trazione inizia a ridursi da **0,40 m/s**. La velocità comandata ha un limite separato di **0,50 m/s**. |
+| Trazione senza avanzamento | Il Rover resta fermo dopo i tentativi di aumento del PWM. Il controllo si attiva dopo **6 s** senza il progresso richiesto. |
+| Rotazione sul posto, se calibrata | Oltre **0,35 m** di spostamento o **15 s** di durata, oppure meno di **5°** di variazione IMU dopo **4 s** di comando. |
+| Ritardo o guasto del controllore | Oltre **1 s** fra due aggiornamenti di guida, driver non disponibile, errore interno o servizio arrestato. |
 
 Durante la riproduzione automatica dall'HP, ogni richiesta di presenza accetta una risposta entro 0,8 s. Il watchdog interrompe la trazione se passano oltre 2 s dall'invio dell'ultima richiesta che ha ricevuto una risposta valida. Se scade il comando di presenza, la riga `[REPLAY] Diagnostica presenza` nel journal riporta richieste, risposte accettate o scartate e tempi misurati.
 
 L'invio delle richieste di presenza è separato dal ciclo di guida. Un invio lento non ritarda l'aggiornamento dei motori. Se l'invio va in timeout, se scade la presenza oppure se il ciclo di guida dall'HP supera 1 s fra due aggiornamenti, il Rover comanda l'arresto. L'ampiezza massima di ogni incremento dei PWM resta limitata a quella di 0,5 s di rampa.
 
-Il controllo dei dati riporta separatamente la posizione RTK FIX (massimo 1,5 s), le correzioni RTCM (4 s) e lo yaw IMU (0,5 s). Dopo un arresto per un dato non valido, il pannello evidenzia il sensore e il motivo e, quando disponibile, mostra l'età misurata.
+In caso di errore sui dati, il pannello evidenzia il sensore e il motivo e, quando disponibile, mostra l'età misurata.
 
-Dopo un arresto, **Riprendi traccia** usa l'ultimo avanzamento confermato. A bordo verifica due nuovi FIX a motori fermi, conferma la calibrazione e cerca un raccordo verso un punto distante almeno 1 m dalla posa attuale, entro i successivi 3,2 m lungo la traccia. Se cade il WebSocket, premi **Collega Rover** nella stessa pagina per recuperare il punto di ripresa, conservato in memoria sul Rover per al massimo 10 minuti. Poi premi **Riprendi traccia**. Se la posa o l'orientamento sono cambiati o la calibrazione è scaduta, ripeti la misura mantenendo selezionata la missione. Al settimo arresto automatico della stessa missione la pagina mostra un avviso.
+Sul Raspberry i tempi di presenza sono in `/home/terminator/Documents/modules/web_replay.py`. I limiti del ciclo e dell'errore laterale sono in `/home/terminator/Documents/modules/follow_route.py`. Le soglie dei sensori sono in `/home/terminator/Documents/modules/route_replay.py` e quelle di velocità, PWM e margine sono in `/home/terminator/Documents/profilo_guida.json`.
 
-Il validatore confronta la direzione del muso e quella iniziale della traccia con la retta di raccordo. Accetta uno scostamento fino a 45°. Il margine dal geofence si misura lungo tutta la retta. Uno spostamento di oltre 0,5 m, una variazione IMU superiore a 8° rispetto alla posa misurata o una calibrazione più vecchia di 120 secondi richiedono una nuova misura. La prova da browser usa il servizio del Rover già in esecuzione.
+Per diagnosticare un arresto, leggi **Motivo blocco** e cerca le righe `[REPLAY]` nel journal del servizio.
+
+```bash
+sudo journalctl -u terminator-rover.service --since today --no-pager | grep -F '[REPLAY]'
+```
+
+## Riprendere dopo un arresto
+
+Dopo un arresto, **Riprendi traccia** usa l'ultimo avanzamento confermato. Il Rover verifica due nuovi FIX a motori fermi e calcola il raccordo dalla posa ferma confermata. Cerca un punto distante almeno 1 m dalla posa attuale, entro i successivi 3,2 m lungo la traccia. Quando usa l'orientamento salvato al momento dell'arresto, ne verifica ancora l'età e la variazione dello yaw IMU. Se cade il WebSocket, premi **Collega Rover** nella stessa pagina per recuperare il punto di ripresa, conservato in memoria sul Rover per al massimo 10 minuti. Poi premi **Riprendi traccia**. Al settimo arresto automatico della stessa missione la pagina mostra un avviso.
+
+Il validatore confronta la direzione del muso e quella iniziale della traccia con la retta di raccordo. Accetta uno scostamento fino a 45°. Il margine dal geofence si misura lungo tutta la retta. Il controllo posizione mostra lo spostamento GNSS rispetto alla posa di riferimento e il limite di 0,50 m. Per una ripresa dal punto salvato, il riferimento di posizione è il nuovo FIX confermato a motori fermi. Il controllo orientamento mostra la variazione dello yaw IMU e il limite di 8°. Se la variazione supera il limite o il riferimento è più vecchio di 120 secondi, ripeti la misura mantenendo selezionata la missione.
+
+## Come segue la traccia
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
-Durante la riproduzione dall'HP il look-ahead nominale è di 2,2 m. Si riduce linearmente da 2,2 m a 30 cm quando l'angolo del bersaglio nominale rispetto al muso passa da 20° a 70°. Se serve, il controllore prova altre distanze nel tratto successivo, mantenendo l'ordine dei campioni. La soglia di errore laterale durante la riproduzione web è di 3 m sulla traccia e 1 m sul raccordo. I controlli dal bordo del geofence e sui sensori si applicano anche durante il recupero.
+Durante la riproduzione dall'HP il look-ahead nominale è di 2,2 m. Si riduce linearmente da 2,2 m a 30 cm quando l'angolo del bersaglio nominale rispetto al muso passa da 20° a 70°. Se il bersaglio nominale è in curva, il controllore cerca un bersaglio in avanti che mostri già la svolta, mantenendo l'ordine dei campioni. La soglia di errore laterale è di 3 m sulla traccia e 1 m sul raccordo. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
 
 Il controllore rallenta nelle curve strette e limita la sterzata alla carreggiata e alle curve motore misurate. Se nessun bersaglio è davanti, può ruotare sul posto soltanto con entrambe le curve di retromarcia misurate nel blocco `motor_calibration`: `left_reverse_curve` e `right_reverse_curve`. Le curve usano magnitudini positive e iniziano a `[0, 0]`. Il profilo di prova attuale contiene le curve in avanti. Ogni arresto rilevato dal controllore compare nel journal con prefisso `[REPLAY]`.
 
-In rettilineo il controllore web usa come riferimento il PWM effettivo registrato sul tratto, se disponibile. Applica la rampa, il limite di velocità e le curve motore misurate. Se lo spostamento GNSS non raggiunge 20 cm per 1,5 s, aumenta il PWM della ruota più veloce verso almeno il 40%, conservando il rapporto di sterzata. Se la posa resta ferma, dopo 3 s richiede il massimo consentito dal profilo e termina la corsa dopo 6 s senza progresso. Il profilo di prova attuale consente al massimo il 50% per lato.
+La velocità richiesta sulla traccia segue la velocità registrata per segmento, calcolata dalla distanza e dai tempi dei FIX. Se questi dati mancano o sono incoerenti, usa la velocità RMC registrata, se disponibile. Con una velocità registrata valida, accorciare il look-ahead non riduce di per sé la velocità richiesta. Rampa, arresto alla meta, controlli della velocità e capacità delle ruote in curva si applicano sempre. Sui tratti senza dati di velocità usa la crociera di profilo e, in rettilineo, il PWM registrato se disponibile. Se lo spostamento GNSS non raggiunge 20 cm per 1,5 s, aumenta il PWM della ruota più veloce verso almeno il 40%, conservando il rapporto di sterzata. Se la posa resta ferma, dopo 3 s richiede il massimo consentito dal profilo e termina la corsa dopo 6 s senza progresso. Il profilo attuale consente al massimo il 50% per lato.
 
 In marcia dall'HP il profilo usa soglie distinte per le due stime di velocità. Per la lettura GNSS RMC la trazione si riduce da **1,00 m/s** e la corsa termina oltre **2,00 m/s**. Per la velocità calcolata dalla distanza tra FIX, valgono **0,40 m/s** per iniziare a ridurre e **0,50 m/s** per terminare. Il limite di **0,50 m/s** continua a valere per la velocità comandata. Il motivo riportato nella pagina e nel journal include entrambi i valori disponibili e l'ultimo PWM SX/DX.
 
 Il calcolo tra FIX usa l'intervallo UTC dei messaggi GGA, compreso il passaggio a mezzanotte. L'ora di ricezione sul Raspberry resta il riferimento per l'età del dato. Un GGA ripetuto con la stessa ora UTC non rinnova il FIX. Un intervallo non crescente o uno scarto di oltre 1,5 s fra intervallo UTC e intervallo di ricezione interrompe la prova.
+
+## Aggiornare e verificare il Raspberry
+
+Sul Raspberry, a Rover fermo, scarica gli aggiornamenti di `main` già pubblicati. Verifica prima il filesystem con `findmnt -T /home/terminator/Documents -o TARGET,SOURCE,FSTYPE,OPTIONS`. Con `overlayroot` attivo, un aggiornamento scritto nello strato temporaneo può sparire al riavvio.
+
+```bash
+cd /home/terminator/Documents &&
+git pull --ff-only origin main &&
+git log -1 --oneline &&
+python3 -B -c 'from modules.web_replay import PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S; print(PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S)' &&
+sudo systemctl start terminator-rover.socket &&
+sudo systemctl restart terminator-rover.service &&
+curl -fsS --max-time 10 http://127.0.0.1:8080/healthz
+```
+
+Il controllo del modulo stampa `terminator-replay-v3 5.0 2.0` con i valori di questa versione. Se compare `ModuleNotFoundError`, verifica che `git remote -v` mostri il repository Rover e che il checkout contenga `modules/web_replay.py`. La risposta `{"status": "ready"}` conferma che il servizio risponde. Aggiorna anche il checkout HP e ricostruisci l'Hub.
 
 ## Storico nelle pagine locali del Rover e del PC
 
@@ -58,7 +106,9 @@ Il loop del server aggiorna l'anteprima a 5 Hz. Rifiuta posizione senza FIX o pi
 
 `MotorCalibration` trasforma velocità richieste e curvatura in percentuali SX/DX usando due curve e una rampa. Il controllore da terminale carica i valori sperimentali di `profilo_guida.json` e rifiuta velocità oltre gli intervalli misurati. Le misure e il metodo sono nella [guida di calibrazione](calibrazione-motori-e-tracce.md#misure-con-le-ruote-riparate).
 
-## Stato del collaudo sul Rover
+<a name="stato-del-collaudo-sul-rover"></a>
+
+## Prove precedenti da terminale
 
 1. **Trazione e arresto.** L'operatore ha riparato le ruote e ha riferito tre prove del pulsante d'arresto fisico. Le registrazioni in avanti dopo la riparazione forniscono un primo profilo PWM.
 2. **Geofence.** La missione scelta è stata validata con `GeofenceTOTALEprove.geojson`. Il controllore legge il file a bordo. Il margine di 2 m del profilo sperimentale va verificato rispetto all'ingombro del Rover e alla distanza di arresto sul fondo di prova.
@@ -81,14 +131,6 @@ Per una registrazione FIX con tratti rettilinei in marcia indietro usare
 `--reference-includes-reverse` insieme a `--approach-reference`. Il calcolo
 converte la direzione dello spostamento all'indietro nella direzione del muso
 prima di confrontarla con lo yaw IMU.
-
-In Riproduzione sull'HP, il pannello **Calibra orientamento** misura la
-direzione GNSS durante dieci secondi di guida manuale in avanti. La stima è
-inviata al validatore del Rover per la verifica di ingresso. Il
-validatore calcola il raccordo dalla posa live e lo mostra in anteprima se
-rispetta margine e allineamento. Una stima scaduta o una posizione cambiata
-di oltre mezzo metro richiede una nuova misura. Per la trazione dall'HP la
-misura è acquisita a bordo durante la marcia manuale.
 
 Nel controllore da terminale, `--straight-approach` usa un raccordo rettilineo
 con `--approach-reference`. L'operatore allinea il Rover alla retta verso il

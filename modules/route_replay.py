@@ -6,7 +6,7 @@ calibration, an obstacle monitor and an independent safety chain.
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 import json
 import math
 from pathlib import Path
@@ -128,7 +128,8 @@ class OrderedRoute:
             direction = math.atan2(target[1] - pose[1], target[0] - pose[0])
             return (math.degrees(direction - yaw) + 180) % 360 - 180
 
-        nominal_error = abs(bearing(self.point_ahead(nominal)))
+        nominal_bearing = bearing(self.point_ahead(nominal))
+        nominal_error = abs(nominal_bearing)
         fraction = min(1.0, max(0.0, (nominal_error - 20) / 50))
         minimum = min(0.30, nominal)
         distance = nominal - (nominal - minimum) * fraction
@@ -137,19 +138,25 @@ class OrderedRoute:
                    for index in range(math.ceil((distance - minimum) / 0.10) + 1)]
         longer = [min(nominal, distance + index * 0.10)
                   for index in range(1, math.ceil((nominal - distance) / 0.10) + 1)]
-        fallback = None
+        forward = behind = None
         for probe in shorter + longer:
             target = self.point_ahead(probe)
             if math.dist(pose, target) <= 0.01:
                 continue
             error = bearing(target)
+            candidate = target, probe, error
             if abs(error) < 90:
-                return target, probe, error
-            if fallback is None or probe < fallback[1]:
-                fallback = (target, probe, error)
-        if fallback is None:
+                if forward is None:
+                    forward = candidate
+                # When the nominal target is already in a bend, prefer a target
+                # that shows the turn over a shorter target still on the straight.
+                if not 20 < nominal_error < 90 or error * math.copysign(1, nominal_bearing) >= 12:
+                    return candidate
+            elif behind is None or probe < behind[1]:
+                behind = candidate
+        if forward is None and behind is None:
             raise ValueError("Nessun bersaglio distinto dalla posizione del Rover")
-        return fallback
+        return forward or behind
 
 
 class RouteReplay:
@@ -165,6 +172,7 @@ class RouteReplay:
             raise ValueError("Coordinate fuori intervallo")
         self.path = []
         self.recorded_outputs = []
+        recordings = []
         previous_time = None
         for index, item in enumerate(points):
             lat = _finite(item.get("lat"), f"latitudine punto {index + 1}")
@@ -184,6 +192,9 @@ class RouteReplay:
                 previous_time = timestamp
             xy = latlon_to_local_xy(lat, lon, self.origin_lat, self.origin_lon)
             output = self._recorded_output(item) if not planned else None
+            speed = item.get("speed_kmh")
+            rmc_speed = speed / 3.6 if type(speed) in (int, float) and 0 < speed <= 7.2 else None
+            recorded = None if planned or item.get("dry_run") else (timestamp, rmc_speed)
             if self.path:
                 gap = math.dist(self.path[-1], xy)
                 if gap > 5.0:
@@ -191,9 +202,12 @@ class RouteReplay:
                 if gap < 0.01:
                     if output is not None and self.recorded_outputs[-1] is None:
                         self.recorded_outputs[-1] = output
+                    if recorded is not None:
+                        recordings[-1] = recorded
                     continue
             self.path.append(xy)
             self.recorded_outputs.append(output)
+            recordings.append(recorded)
         if len(self.path) < 2:
             raise ValueError("La traccia non contiene due posizioni distinte")
 
@@ -213,6 +227,10 @@ class RouteReplay:
                 if self.boundary_clearance(sample) < self.margin_m:
                     raise ValueError("La traccia esce dal geofence o passa troppo vicina al bordo")
         self.length_m = sum(math.dist(a, b) for a, b in zip(self.path, self.path[1:]))
+        self.recorded_speeds = [
+            self._segment_speed(start, end, samples, next_samples)
+            for start, end, samples, next_samples in zip(self.path, self.path[1:], recordings, recordings[1:])
+        ]
 
     def latlon_at(self, point):
         east, north = point
@@ -239,6 +257,24 @@ class RouteReplay:
             if self.recorded_outputs[i] is not None:
                 return self.recorded_outputs[i]
         return None
+
+    @staticmethod
+    def _segment_speed(start, end, first, last):
+        if first is None or last is None:
+            return None
+        start_time, rmc_speed = first
+        end_time = last[0]
+        if start_time is not None and end_time is not None:
+            interval = end_time - start_time
+            if 0 < interval <= 3.0:
+                measured = math.dist(start, end) / interval
+                if measured <= 2.0:
+                    return measured
+        return rmc_speed
+
+    def recorded_speed_near(self, ordered):
+        index = min(len(self.recorded_speeds) - 1, bisect_right(ordered.distances, ordered.progress) - 1)
+        return self.recorded_speeds[index]
 
     @staticmethod
     def _polygon(value):
@@ -365,6 +401,9 @@ class RouteReplay:
             if adaptive and ordered is not None:
                 target, distance, error = ordered.adaptive_target(pose, yaw, self.controller.lookahead_m)
                 result.update(lookahead_m=round(distance, 3), target_heading_error_deg=round(error, 2))
+                if abs(error) >= 90 and not allow_pivot:
+                    raise ValueError("Bersaglio dietro al Rover. Rotazione sul posto indisponibile: "
+                                     "servono le curve motore misurate in retromarcia")
             pivot = allow_pivot and abs(result.get("target_heading_error_deg", 0)) >= 90
             curvature = None if pivot else self.controller.curvature(x, y, yaw, target)
             if pivot:

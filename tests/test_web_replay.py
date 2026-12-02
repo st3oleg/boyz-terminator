@@ -138,6 +138,79 @@ class ResumeCheckpointTest(unittest.TestCase):
         self.assertIsNone(self.destination.resume_progress)
 
 
+class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.now = 500.0
+        self.yaw = 0.1
+        self.latitude = 45.9047838
+        self.longitude = 12.4358194
+        fence_path = ROOT / "Geofencing" / GEOFENCE
+        self.session = ReplaySession(FakeSocket())
+        self.session.replay_input = {
+            "mission": {"points": [
+                {"lat": self.latitude, "lon": self.longitude_at(distance), "rtk_status": "FIX"}
+                for distance in range(13)
+            ]},
+            "geofence": json.loads(fence_path.read_text(encoding="utf-8-sig")),
+        }
+        self.session.resume_progress = 2.0
+        self.session.resume_reference = ([(0, 0)], {
+            "lat": self.latitude, "lon": self.longitude_at(2.0), "fix_timestamp": self.now - 10,
+            "imu_yaw_deg": 0.0,
+        })
+        self.replay = WebReplay(self.snapshot, lambda: (0, 0, True), None, lambda: None,
+                                profile_path=ROOT / "profilo_guida.json", fence_path=fence_path)
+
+    def longitude_at(self, distance):
+        return self.longitude + math.degrees(distance / (EARTH_RADIUS_M * math.cos(math.radians(self.latitude))))
+
+    def snapshot(self):
+        return ({"lat": self.latitude, "lon": self.longitude_at(2.72), "rtk_status": "FIX",
+                 "last_update": self.now - 0.1}, {"yaw": self.yaw, "last_update": self.now},
+                {"connected": True, "age_seconds": 0.1}, self.now)
+
+    async def prepare_resume(self):
+        with patch.object(self.replay, "confirm_resume_stationary", return_value=self.snapshot()[0]):
+            await self.replay.prepare(self.session, {}, resume=True)
+
+    async def test_resume_replans_from_stationary_fix_after_braking(self):
+        await self.prepare_resume()
+        try:
+            ready = await self.session.socket.until("ready")
+            validation = ready["validation"]
+            self.assertTrue(validation["resumed"])
+            self.assertAlmostEqual(validation["remaining_seconds"], 110.0)
+            self.assertAlmostEqual(validation["approach"][0][1], self.longitude_at(2.72))
+            self.assertTrue(ready["checks"]["position"]["ok"])
+            self.assertTrue(ready["checks"]["orientation"]["ok"])
+            self.assertIn("0.1°", ready["checks"]["orientation"]["detail"])
+        finally:
+            self.replay.stop("Fine test")
+            await self.session.task
+
+    async def test_resume_preserves_yaw_limit(self):
+        self.yaw = 9.0
+        with self.assertRaisesRegex(RouteStop, "yaw IMU 9.0°"):
+            await self.prepare_resume()
+        self.assertTrue(self.session.checks["position"]["ok"])
+        self.assertFalse(self.session.checks["orientation"]["ok"])
+        self.assertIsNone(self.replay.owner)
+
+    async def test_resume_does_not_renew_expired_orientation(self):
+        self.session.resume_reference[1]["fix_timestamp"] = self.now - 121
+        with self.assertRaisesRegex(RouteStop, "121.0 s"):
+            await self.prepare_resume()
+        self.assertIsNone(self.replay.owner)
+
+    async def test_initial_start_attributes_drift_to_gnss(self):
+        self.session.reference = self.session.resume_reference
+        with self.assertRaisesRegex(RouteStop, "Spostamento GNSS 0.72 m"):
+            await self.replay.prepare(self.session, self.session.replay_input)
+        self.assertFalse(self.session.checks["position"]["ok"])
+        self.assertTrue(self.session.checks["orientation"]["ok"])
+        self.assertIsNone(self.replay.owner)
+
+
 class WebReplayTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.socket = FakeSocket()
