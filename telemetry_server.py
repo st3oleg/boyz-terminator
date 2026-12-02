@@ -42,6 +42,7 @@ from modules.imu import IMUReader
 from modules.hub_outbox import OutboxFull
 from modules.hub_reporter import HubReporter
 from modules.motor import MotorDriver
+from modules.motor_ramp import MotorRamp
 from modules.mission_archive import mission_body, persist_mission
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
@@ -163,8 +164,10 @@ driver_pwr_dx = 0
 last_motor_command = "startup"
 last_motor_command_timestamp = time.time()
 is_dry_run = False
-last_heartbeat = time.time()
+last_heartbeat = time.monotonic()
 WATCHDOG_TIMEOUT = 1.0  # Arresto se nessun segnale per oltre 1.0 secondo
+teleop_ramp = MotorRamp()
+teleop_owner = None
 
 # Stato Registrazione Filari GPS
 is_recording = False
@@ -394,20 +397,19 @@ def step_down(val: int) -> int:
 
 
 def apply_motor_speeds(sx: int, dx: int):
-    """Keep nominal dashboard commands clean; apply trim only at the driver boundary."""
-    global pwr_sx, pwr_dx, driver_pwr_sx, driver_pwr_dx, last_heartbeat
+    """Set the nominal target. Ramp between actual trimmed driver outputs."""
+    global pwr_sx, pwr_dx
     pwr_sx = _clamp_motor_pct(sx)
     pwr_dx = _clamp_motor_pct(dx)
-    driver_pwr_sx, driver_pwr_dx = _trimmed_motor_outputs(pwr_sx, pwr_dx, motor_trim_pct)
-    last_heartbeat = time.time()
-
-    if motors and not is_dry_run:
-        motors.set_motors(driver_pwr_sx, driver_pwr_dx)
+    target = _trimmed_motor_outputs(pwr_sx, pwr_dx, motor_trim_pct)
+    teleop_ramp.retarget((driver_pwr_sx, driver_pwr_dx), target, time.monotonic())
 
 
 def stop_all_motors():
     """Arresto immediato e azzeramento al neutro (1500 us)."""
-    global pwr_sx, pwr_dx, driver_pwr_sx, driver_pwr_dx
+    global pwr_sx, pwr_dx, driver_pwr_sx, driver_pwr_dx, teleop_owner
+    teleop_ramp.cancel()
+    teleop_owner = None
     pwr_sx = 0
     pwr_dx = 0
     driver_pwr_sx = 0
@@ -435,9 +437,9 @@ def apply_replay_manual_speeds(sx, dx):
 
 
 web_replay = WebReplay(
-    lambda: (gps.get_data(), imu.get_data(), rtcm_client.snapshot(), time.time()),
+    lambda: (gps.get_data(), {}, rtcm_client.snapshot(), time.time()),
     lambda: (driver_pwr_sx, driver_pwr_dx, motors is not None and not is_dry_run
-             and not is_recording),
+             and not is_recording and teleop_ramp.target is None),
     apply_replay_speeds, stop_all_motors,
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
@@ -669,7 +671,7 @@ async def hub_ws_handler(request):
 
 
 async def ws_handler(request):
-    global last_heartbeat, is_dry_run, is_recording, has_unsaved_record
+    global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
     global record_save_in_progress, record_save_key
     global recorded_events, pwr_sx, pwr_dx, motor_trim_pct
@@ -679,6 +681,19 @@ async def ws_handler(request):
     ws = web.WebSocketResponse(max_msg_size=8_000_000)
     await ws.prepare(request)
     ws_clients.add(ws)
+    camera_task = None
+    requested_preset = None
+
+    async def send_camera_presets():
+        nonlocal requested_preset
+        while requested_preset is not None and not ws.closed:
+            preset, requested_preset = requested_preset, None
+            result = await asyncio.to_thread(apply_camera_image_preset, preset)
+            if not ws.closed:
+                try:
+                    await ws.send_str(json.dumps({"type": "camera_image_preset_result", **result}))
+                except ConnectionError:
+                    break
 
     try:
         async for msg in ws:
@@ -690,7 +705,8 @@ async def ws_handler(request):
                     msg_type = cmd_data.get("type")
 
                     if msg_type == "heartbeat":
-                        last_heartbeat = time.time()
+                        if ws is teleop_owner:
+                            last_heartbeat = time.monotonic()
 
                     elif msg_type == "replay_history":
                         history = await asyncio.to_thread(list_mission_history, MISSIONS_DIR)
@@ -763,14 +779,12 @@ async def ws_handler(request):
                         await ws.send_str(json.dumps({"type": "replay_load_result", "ok": True, "detail": "Anteprima chiusa."}))
 
                     elif msg_type == "camera_image_preset":
-                        preset = str(cmd_data.get("preset", ""))
-                        result = await asyncio.to_thread(apply_camera_image_preset, preset)
-                        await ws.send_str(json.dumps({
-                            "type": "camera_image_preset_result",
-                            **result,
-                        }))
+                        requested_preset = str(cmd_data.get("preset", ""))
+                        if camera_task is None or camera_task.done():
+                            camera_task = asyncio.create_task(send_camera_presets())
 
                     elif msg_type == "set_dry_run":
+                        previous_mode = is_dry_run
                         is_dry_run = bool(cmd_data.get("enabled", False))
                         if is_dry_run:
                             if not web_replay.stop("Dry-run attivato"):
@@ -778,6 +792,8 @@ async def ws_handler(request):
                             last_motor_command = "dry_run_stop"
                             last_motor_command_timestamp = time.time()
                             _record_motor_event("dry_run_stop")
+                        elif previous_mode:
+                            stop_all_motors()
 
                     elif msg_type == "set_motor_trim":
                         if web_replay.owns_motors:
@@ -812,10 +828,8 @@ async def ws_handler(request):
                             "detail": detail,
                         }))
 
-                    elif msg_type == "motor_step":
+                    elif msg_type == "motor_step" and cmd_data.get("cmd", "").lower() not in (" ", "stop", "estop"):
                         cmd = cmd_data.get("cmd", "").lower()
-                        if cmd in (' ', 'stop', 'estop'):
-                            web_replay.stop("Arresto dalla teleoperazione")
                         if web_replay.owns_motors:
                             continue
 
@@ -835,10 +849,13 @@ async def ws_handler(request):
                             pwr_sx = step_up(pwr_sx)
                         elif cmd == '2':
                             pwr_dx = step_up(pwr_dx)
-                        elif cmd in (' ', 'stop', 'estop'):
-                            pwr_sx = 0
-                            pwr_dx = 0
+                        else:
+                            continue
 
+                        teleop_owner = ws
+                        last_heartbeat = time.monotonic()
+                        if not is_dry_run and motors:
+                            web_replay.invalidate_heading()
                         apply_motor_speeds(pwr_sx, pwr_dx)
                         last_motor_command = cmd or "unknown"
                         last_motor_command_timestamp = time.time()
@@ -850,15 +867,16 @@ async def ws_handler(request):
                                 "type": "command_ack",
                                 "command_id": command_id,
                                 "server_process_ms": (time.perf_counter_ns() - received_at_ns) / 1_000_000,
-                                "actuator_active": bool(motors and not is_dry_run)
+                                "actuator_active": bool(motors and not is_dry_run),
+                                "ramping": teleop_ramp.target is not None,
                             }))
 
-                    elif msg_type in ("stop", "estop"):
+                    elif msg_type in ("stop", "estop", "motor_step"):
                         if not web_replay.stop("Arresto dalla teleoperazione"):
                             stop_all_motors()
-                        last_motor_command = msg_type
+                        last_motor_command = "estop" if msg_type == "estop" else "stop"
                         last_motor_command_timestamp = time.time()
-                        _record_motor_event(msg_type)
+                        _record_motor_event(last_motor_command)
                         command_id = cmd_data.get("command_id")
                         if command_id is not None:
                             await ws.send_str(json.dumps({
@@ -966,22 +984,41 @@ async def ws_handler(request):
                     print(f"[WS] Errore comando {msg_type!r}: {exc}")
     finally:
         ws_clients.discard(ws)
+        if ws is teleop_owner and not web_replay.owns_motors:
+            stop_all_motors()
+        if camera_task is not None:
+            camera_task.cancel()
+            await asyncio.gather(camera_task, return_exceptions=True)
     return ws
 
 
 # --- TASKS DI BACKGROUND ---
 
 async def watchdog_task():
-    """Arresta i motori se non arrivano heartbeat o comandi per oltre 1.0 secondo."""
-    global last_heartbeat, last_motor_command, last_motor_command_timestamp
+    """Advance the teleoperation ramp only while its controller is present."""
+    global driver_pwr_sx, driver_pwr_dx, last_motor_command, last_motor_command_timestamp, teleop_owner
     while True:
-        await asyncio.sleep(0.1)
-        if not web_replay.owns_motors and (time.time() - last_heartbeat) > WATCHDOG_TIMEOUT:
-            if pwr_sx != 0 or pwr_dx != 0:
+        await asyncio.sleep(0.05)
+        if web_replay.owns_motors or teleop_owner is None:
+            continue
+        tick = time.monotonic()
+        if tick - last_heartbeat > WATCHDOG_TIMEOUT:
+            stop_all_motors()
+            last_motor_command = "watchdog_stop"
+            last_motor_command_timestamp = time.time()
+            _record_motor_event("watchdog_stop")
+            continue
+        outputs = teleop_ramp.output(tick)
+        if outputs is not None and outputs != (driver_pwr_sx, driver_pwr_dx):
+            try:
+                if motors and not is_dry_run:
+                    motors.set_motors(*outputs)
+                driver_pwr_sx, driver_pwr_dx = outputs
+            except Exception as exc:
+                print(f"[MOTOR] Rampa trazione interrotta: {exc}", flush=True)
                 stop_all_motors()
-                last_motor_command = "watchdog_stop"
-                last_motor_command_timestamp = time.time()
-                _record_motor_event("watchdog_stop")
+        if teleop_ramp.target is None and (driver_pwr_sx, driver_pwr_dx) == (0, 0):
+            teleop_owner = None
 
 
 async def telemetry_broadcaster(app):
@@ -999,7 +1036,7 @@ async def telemetry_broadcaster(app):
         fix_timestamp = float(g_data.get("last_update") or 0.0)
         now = time.time()
         if web_replay.sessions:
-            web_replay.sample(g_data, i_data, rtcm_client.snapshot(), now)
+            web_replay.sample(g_data, rtcm_client.snapshot(), now)
         fix_age = max(0.0, now - fix_timestamp) if fix_timestamp else None
         valid_quality = g_data.get("rtk_status") in ("FIX", "FLOAT", "DGPS", "SINGLE")
         if (
@@ -1274,7 +1311,8 @@ async def on_startup(app):
 
 
 async def on_shutdown(app):
-    web_replay.stop("Servizio Rover in arresto")
+    if not web_replay.stop("Servizio Rover in arresto"):
+        stop_all_motors()
     for session in list(web_replay.sessions):
         await session.socket.close()
 

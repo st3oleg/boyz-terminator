@@ -79,7 +79,7 @@ Procedura per acquisire i dati:
 1. Caricare i file software aggiornati sul Rover e riavviare il server.
 2. In area aperta e sicura, con apparato di taglio disabilitato, attendere un FIX stabile.
 3. Impostare trim `0%` e dry-run spento; registrare una missione nuova.
-4. Percorrere tratti rettilinei separati ai diversi gradini nominali (20%, poi incrementi di 10%). Mantenere ogni gradino per alcuni secondi prima di passare al successivo. Registrare anche il verso inverso se serve la curva di retromarcia.
+4. Percorrere tratti rettilinei separati ai diversi gradini nominali (20%, poi incrementi di 10%). In Autopilota tieni premuta una direzione per almeno 0,3 s per applicare un gradino. Il Rover passa dall'uscita attuale al nuovo comando in 1 s. Mantieni ogni gradino stabile per alcuni secondi prima di passare al successivo e registra separatamente il verso inverso. **Spazio** e **STOP** annullano il comando in attesa e arrestano la trazione immediatamente al ricevimento del comando.
 5. Fermare e salvare la missione. Copiare il JSON sul PC o eseguire lo script direttamente sul Rover:
 
 ```bash

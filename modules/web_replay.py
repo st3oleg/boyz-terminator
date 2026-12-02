@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from modules.follow_route import (
     HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S,
-    RouteStop, RoverFollower, angle_delta,
+    RouteStop, RoverFollower,
 )
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
@@ -42,13 +42,15 @@ def check(checks, name, success):
     checks[name] = {"ok": True, "detail": success}
 
 
-def snapshot_checks(gps, imu, rtcm, now):
-    return sensor_checks(gps.get("rtk_status"), sample_age(now, gps.get("last_update")),
-                         rtcm.get("connected"), rtcm.get("age_seconds"), sample_age(now, imu.get("last_update")))
+def snapshot_checks(gps, rtcm, now):
+    checks = sensor_checks(gps.get("rtk_status"), sample_age(now, gps.get("last_update")),
+                           rtcm.get("connected"), rtcm.get("age_seconds"), None)
+    checks.pop("imu")
+    return checks
 
 
-def snapshot_valid(gps, imu, rtcm, now):
-    return all(check["ok"] for check in snapshot_checks(gps, imu, rtcm, now).values())
+def snapshot_valid(gps, rtcm, now):
+    return all(check["ok"] for check in snapshot_checks(gps, rtcm, now).values())
 
 
 def measured_heading(samples):
@@ -63,10 +65,7 @@ def measured_heading(samples):
         raise ValueError("Spostamento insufficiente: serve almeno un metro")
     if any(abs(x * north - y * east) / length > 0.15 for x, y in points):
         raise ValueError("Spostamento non rettilineo: ripeti la misura")
-    if any(abs(angle_delta(sample["imu_yaw_deg"] - last["imu_yaw_deg"])) > 8 for sample in samples):
-        raise ValueError("Orientamento IMU variato durante la misura")
-    course = math.degrees(math.atan2(north, east))
-    return [(course, last["imu_yaw_deg"])], last
+    return math.degrees(math.atan2(north, east)), last
 
 
 def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None):
@@ -86,7 +85,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
-                             resume_from_m=resume_from_m)
+                             resume_from_m=resume_from_m, gnss_heading_only=True)
 
 
 def build_route(data, local_fence, clearance):
@@ -279,6 +278,14 @@ class WebReplay:
             self.neutral()
         return True
 
+    def invalidate_heading(self):
+        for session in self.sessions:
+            session.reference = None
+            if session.resume_reference is not None:
+                session.resume_reference[1]["heading_timestamp"] = 0
+        for checkpoint in self.resume_cache.values():
+            checkpoint.reference[1]["heading_timestamp"] = 0
+
     def arm_manual(self, session, direction):
         if not isinstance(direction, str) or direction not in MANUAL_COMMANDS:
             raise RouteStop("Direzione manuale non valida")
@@ -292,6 +299,7 @@ class WebReplay:
         left, right, available = self.motion_state()
         if self.manual_drive is None or not available or left or right:
             raise RouteStop("Ferma il Rover e verifica che la trazione reale sia disponibile")
+        self.invalidate_heading()
         self.stop_generation += 1
         self.manual_owner = session
         session.stop_reason = None
@@ -339,7 +347,7 @@ class WebReplay:
             with suppress(ConnectionError, asyncio.TimeoutError):
                 await session.status("manual_stopped", session.stop_reason or reason)
 
-    def sample(self, gps, imu, rtcm, now):
+    def sample(self, gps, rtcm, now):
         if not self.sessions:
             return
         left, right, available = self.motion_state()
@@ -348,7 +356,7 @@ class WebReplay:
             start = session.started_measurement
             if start is None or tick - start > MEASURE_SECONDS + PERIOD_S:
                 continue
-            checks = snapshot_checks(gps, imu, rtcm, now)
+            checks = snapshot_checks(gps, rtcm, now)
             failure = next((check["detail"] for check in checks.values() if not check["ok"]), None)
             if self.owner is not None or self.manual_owner not in (None, session) or not available:
                 failure = "Trazione non disponibile per la misura"
@@ -365,14 +373,13 @@ class WebReplay:
                 continue
             session.samples.append({
                 "lat": gps["lat"], "lon": gps["lon"], "fix_timestamp": gps["last_update"],
-                "imu_yaw_deg": imu["yaw"],
             })
 
     def align(self, follower, checks):
         checks["alignment"] = {"ok": None, "detail": "Da verificare dopo la conferma della posa"}
         left, right, available = self.motion_state()
         gps, imu, rtcm, now = self.snapshot()
-        sensors = snapshot_checks(gps, imu, rtcm, now)
+        sensors = snapshot_checks(gps, rtcm, now)
         checks.update(sensors)
         missing = [check["detail"] for check in sensors.values() if not check["ok"]]
         if missing:
@@ -384,39 +391,37 @@ class WebReplay:
         anchor = follower.approach_reference[1]
         heading_timestamp = anchor.get("heading_timestamp", anchor["fix_timestamp"])
         age = now - heading_timestamp
-        drift, turn = follower.reference_pose_delta(gps, imu)
+        drift, _ = follower.reference_pose_delta(gps, imu)
         position_detail = f"Spostamento GNSS {drift:.2f} m (limite 0,50 m)"
-        yaw_detail = f"Variazione yaw IMU {turn:.1f}° (limite 8°)"
         errors = []
         if drift > 0.5:
             errors.append(position_detail)
         checks["position"] = {"ok": drift <= 0.5, "detail": position_detail}
         if not 0 <= age <= CALIBRATION_SECONDS:
-            yaw_detail = f"Riferimento orientamento non valido: età {age:.1f} s (limite {CALIBRATION_SECONDS} s)"
-            errors.append(yaw_detail)
-            checks["orientation"] = {"ok": False, "detail": yaw_detail}
+            detail = (f"Riferimento orientamento GNSS scaduto: età {age:.1f} s (limite {CALIBRATION_SECONDS} s)"
+                      if heading_timestamp else "Orientamento GNSS da rimisurare dopo la guida manuale")
+            errors.append(detail)
+            checks["orientation"] = {"ok": False, "detail": detail}
         else:
-            if turn > 8:
-                errors.append(yaw_detail)
-            checks["orientation"] = {"ok": turn <= 8, "detail": yaw_detail}
+            checks["orientation"] = {"ok": True, "detail": f"Direzione GNSS confermata · età {age:.1f} s"}
         if errors:
             raise RouteStop(". ".join(errors) + ". Ripeti la misura.")
         with check(checks, "alignment", "Raccordo o ingresso in traccia verificato"):
             guidance = follower.align(gps, imu, rtcm, now)
         return guidance, gps, CALIBRATION_SECONDS - age
 
-    async def confirm_stopped_pose(self, offsets, moving, socket):
+    async def confirm_stopped_pose(self, heading, moving, socket):
         deadline = time.monotonic() + 25
         stopped_since = None
         previous = None
         while time.monotonic() < deadline:
             if socket.closed:
                 raise RouteStop("Connessione chiusa durante la misura")
-            gps, imu, rtcm, now = self.snapshot()
+            gps, _, rtcm, now = self.snapshot()
             left, right, available = self.motion_state()
             if self.owner is not None or not available or left < 0 or right < 0:
                 raise RouteStop("Arresta la trazione manuale e ripeti la misura in avanti")
-            if left or right or not snapshot_valid(gps, imu, rtcm, now):
+            if left or right or not snapshot_valid(gps, rtcm, now):
                 stopped_since = previous = None
             else:
                 if stopped_since is None:
@@ -426,26 +431,25 @@ class WebReplay:
                     if previous is not None and math.hypot(*latlon_to_local_xy(
                             gps["lat"], gps["lon"], previous["lat"], previous["lon"])) <= 0.15:
                         east, north = latlon_to_local_xy(gps["lat"], gps["lon"], moving["lat"], moving["lon"])
-                        angle = math.radians(offsets[0][0])
+                        angle = math.radians(heading)
                         lateral = abs(-east * math.sin(angle) + north * math.cos(angle))
                         forward = east * math.cos(angle) + north * math.sin(angle)
-                        turn = abs(angle_delta(imu["yaw"] - moving["imu_yaw_deg"]))
-                        if lateral > 0.30 or not -0.2 <= forward <= 2 or turn > 8:
-                            raise RouteStop(f"Rover spostato o ruotato mentre si fermava ({forward:.2f} m avanti, "
-                                            f"{lateral:.2f} m di lato, {turn:.1f}°). Ripeti la misura")
-                        return {**gps, "fix_timestamp": stamp, "imu_yaw_deg": imu["yaw"]}
+                        if lateral > 0.30 or not -0.2 <= forward <= 2:
+                            raise RouteStop(f"Spostamento GNSS durante l’arresto ({forward:.2f} m avanti, "
+                                            f"{lateral:.2f} m di lato). Ripeti la misura")
+                        return {**gps, "fix_timestamp": stamp}
                     previous = gps
             await asyncio.sleep(PERIOD_S)
         raise RouteStop("Posa ferma non confermata: servono due FIX consecutivi con i motori a zero")
 
     async def finish_measurement(self, session):
         try:
-            offsets, moving = measured_heading(session.samples)
+            heading, moving = measured_heading(session.samples)
             await session.status("settling", "Ferma il Rover. Attendo due nuovi FIX a motori fermi")
-            anchor = await self.confirm_stopped_pose(offsets, moving, session.socket)
-            session.reference = (offsets, anchor)
+            anchor = await self.confirm_stopped_pose(heading, moving, session.socket)
+            session.reference = (heading, anchor)
             await session.status("measured", "Orientamento acquisito a bordo", calibration={
-                "heading_deg": (90 - offsets[0][0]) % 360,
+                "heading_deg": (90 - heading) % 360,
                 "lat": anchor["lat"], "lon": anchor["lon"],
                 "fix_timestamp": anchor["fix_timestamp"],
             })
@@ -462,9 +466,9 @@ class WebReplay:
         while time.monotonic() < deadline:
             if session.socket.closed:
                 raise RouteStop("Connessione chiusa durante la verifica di ripresa")
-            gps, imu, rtcm, now = self.snapshot()
+            gps, _, rtcm, now = self.snapshot()
             left, right, available = self.motion_state()
-            sensors = snapshot_checks(gps, imu, rtcm, now)
+            sensors = snapshot_checks(gps, rtcm, now)
             session.checks.update(sensors)
             if available and left == right == 0 and all(sensor["ok"] for sensor in sensors.values()):
                 stamp = gps["last_update"]
@@ -492,13 +496,19 @@ class WebReplay:
             data = session.replay_input
             with check(session.checks, "position", "Due nuovi FIX confermati a motori fermi"):
                 stopped = await self.confirm_resume_stationary(session)
-            offsets, checkpoint = checkpoint_reference
+            heading, checkpoint = checkpoint_reference
             if reference is None or checkpoint["fix_timestamp"] > reference[1]["fix_timestamp"]:
-                # The last driving fix can precede the final stopped pose. Refresh the
-                # position while preserving the original yaw and its expiration time.
-                reference = (offsets, {
+                east, north = latlon_to_local_xy(stopped["lat"], stopped["lon"], checkpoint["lat"], checkpoint["lon"])
+                angle = math.radians(heading)
+                forward = east * math.cos(angle) + north * math.sin(angle)
+                lateral = abs(-east * math.sin(angle) + north * math.cos(angle))
+                if lateral > 0.30 or not -0.2 <= forward <= 2:
+                    detail = f"Posa di ripresa cambiata ({forward:.2f} m avanti, {lateral:.2f} m di lato). Ripeti la misura GNSS."
+                    session.checks["orientation"] = {"ok": False, "detail": detail}
+                    raise RouteStop(detail)
+                reference = (heading, {
                     "lat": stopped["lat"], "lon": stopped["lon"], "fix_timestamp": stopped["last_update"],
-                    "imu_yaw_deg": checkpoint["imu_yaw_deg"], "heading_timestamp": checkpoint["fix_timestamp"],
+                    "heading_timestamp": checkpoint.get("heading_timestamp", checkpoint["fix_timestamp"]),
                 })
         with check(session.checks, "orientation", "Orientamento acquisito a bordo"):
             if reference is None:
@@ -568,7 +578,7 @@ class WebReplay:
                     gps, imu, _, _ = snapshot
                     if plan.get("phase") is not None and follower.ordered is not None:
                         pose = follower._position(gps)
-                        heading = (follower.yaw_sign * imu["yaw"] + follower.yaw_offset) % 360
+                        heading = follower.heading_deg(imu) % 360
                         session.guidance_input = (follower.ordered, follower.ordered.progress, pose, heading,
                                                   follower.route.path if follower.approaching else None, plan)
                         if view_task is None:
@@ -577,11 +587,10 @@ class WebReplay:
                         # Reaching the join point is confirmed only after the connector ends.
                         progress = (follower.resume_from_m or 0.0) if follower.approaching else follower.ordered.progress
                         session.resume_progress = progress
-                        raw_yaw = imu["yaw"]
-                        heading = follower.yaw_sign * raw_yaw + follower.yaw_offset
-                        session.resume_reference = ([(heading, raw_yaw)], {
+                        session.resume_reference = (follower.heading_deg(imu), {
                             "lat": gps["lat"], "lon": gps["lon"],
-                            "fix_timestamp": gps["last_update"], "imu_yaw_deg": raw_yaw,
+                            "fix_timestamp": gps["last_update"],
+                            "heading_timestamp": follower.heading_fix["last_update"],
                         })
                     last_step = tick
                 await asyncio.sleep(PERIOD_S)

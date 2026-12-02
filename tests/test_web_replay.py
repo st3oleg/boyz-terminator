@@ -115,7 +115,7 @@ class ResumeCheckpointTest(unittest.TestCase):
         self.replay.sessions.update((self.source, self.destination))
         self.source.replay_input = {"mission": {"points": []}}
         self.source.resume_progress = 6.4
-        self.source.resume_reference = ([(10, 4)], {"fix_timestamp": 100})
+        self.source.resume_reference = (10, {"fix_timestamp": 100})
         self.source.interruptions = 7
 
     def test_reconnect_transfers_progress_once_without_claiming_motors(self):
@@ -141,7 +141,7 @@ class ResumeCheckpointTest(unittest.TestCase):
 class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = 500.0
-        self.yaw = 0.1
+        self.lateral = 0.0
         self.latitude = 45.9047838
         self.longitude = 12.4358194
         fence_path = ROOT / "Geofencing" / GEOFENCE
@@ -154,9 +154,8 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             "geofence": json.loads(fence_path.read_text(encoding="utf-8-sig")),
         }
         self.session.resume_progress = 2.0
-        self.session.resume_reference = ([(0, 0)], {
+        self.session.resume_reference = (0, {
             "lat": self.latitude, "lon": self.longitude_at(2.0), "fix_timestamp": self.now - 10,
-            "imu_yaw_deg": 0.0,
         })
         self.replay = WebReplay(self.snapshot, lambda: (0, 0, True), None, lambda: None,
                                 profile_path=ROOT / "profilo_guida.json", fence_path=fence_path)
@@ -165,8 +164,8 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         return self.longitude + math.degrees(distance / (EARTH_RADIUS_M * math.cos(math.radians(self.latitude))))
 
     def snapshot(self):
-        return ({"lat": self.latitude, "lon": self.longitude_at(2.72), "rtk_status": "FIX",
-                 "last_update": self.now - 0.1}, {"yaw": self.yaw, "last_update": self.now},
+        return ({"lat": self.latitude + math.degrees(self.lateral / EARTH_RADIUS_M),
+                 "lon": self.longitude_at(2.72), "rtk_status": "FIX", "last_update": self.now - 0.1}, {},
                 {"connected": True, "age_seconds": 0.1}, self.now)
 
     async def prepare_resume(self):
@@ -183,18 +182,32 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(validation["approach"][0][1], self.longitude_at(2.72))
             self.assertTrue(ready["checks"]["position"]["ok"])
             self.assertTrue(ready["checks"]["orientation"]["ok"])
-            self.assertIn("0.1°", ready["checks"]["orientation"]["detail"])
+            self.assertIn("Direzione GNSS", ready["checks"]["orientation"]["detail"])
+            self.assertNotIn("imu", ready["checks"])
         finally:
             self.replay.stop("Fine test")
             await self.session.task
 
-    async def test_resume_preserves_yaw_limit(self):
-        self.yaw = 9.0
-        with self.assertRaisesRegex(RouteStop, "yaw IMU 9.0°"):
+    async def test_resume_rejects_lateral_movement_after_stopping(self):
+        self.lateral = 0.4
+        with self.assertRaisesRegex(RouteStop, "0.40 m di lato"):
             await self.prepare_resume()
         self.assertTrue(self.session.checks["position"]["ok"])
         self.assertFalse(self.session.checks["orientation"]["ok"])
         self.assertIsNone(self.replay.owner)
+
+    def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
+        snapshot = self.snapshot()
+        follower = build_follower(self.session.replay_input, (0, snapshot[0]), self.replay.profile_path,
+                                  self.replay.fence_path, resume_from_m=2)
+        follower.align(*snapshot)
+        gps, _, _, now = snapshot
+        later = {**gps, "last_update": now + 1, "lon": self.longitude_at(3.12),
+                 "lat": self.latitude + math.degrees(0.20 / EARTH_RADIUS_M)}
+        follower.update_gnss_heading({**later, "last_update": gps["last_update"]}, now)
+        self.assertEqual(follower.heading_deg({}), 0)
+        follower.update_gnss_heading(later, now + 1)
+        self.assertAlmostEqual(follower.heading_deg({}), 26.565, places=2)
 
     async def test_resume_does_not_renew_expired_orientation(self):
         self.session.resume_reference[1]["fix_timestamp"] = self.now - 121
@@ -419,6 +432,6 @@ class StationaryCalibrationTest(unittest.TestCase):
         with patch("modules.web_replay.asyncio.sleep", advance), patch(
                 "modules.web_replay.time.monotonic", lambda: tick):
             with self.assertRaises(StopIteration) as done:
-                replay.confirm_stopped_pose([(0, 0)], moving, FakeSocket()).send(None)
+                replay.confirm_stopped_pose(0, moving, FakeSocket()).send(None)
         self.assertEqual(done.exception.value["fix_timestamp"], 102)
         self.assertGreater(done.exception.value["lon"], moving["lon"])
