@@ -11,7 +11,11 @@ import json
 import math
 from pathlib import Path
 
-from modules.pure_pursuit import PurePursuitController, latlon_to_local_xy
+from modules.pure_pursuit import EARTH_RADIUS_M, PurePursuitController, latlon_to_local_xy
+
+MAX_FIX_AGE_S = 1.5
+MAX_RTCM_AGE_S = 4.0
+MAX_IMU_AGE_S = 0.5
 
 
 def _finite(value, name):
@@ -23,6 +27,33 @@ def _finite(value, name):
         raise ValueError(f"{name} non finito")
     return number
 
+
+def sample_age(now, timestamp):
+    if not timestamp:
+        return None
+    try:
+        return _finite(now, "ora") - _finite(timestamp, "ora campione")
+    except ValueError:
+        return None
+
+
+def _freshness(label, age, limit):
+    try:
+        age = _finite(age, f"età {label}")
+    except ValueError:
+        return {"ok": False, "detail": f"{label}: età del dato indisponibile"}
+    ok = 0 <= age <= limit
+    state = "" if ok else " · orario futuro" if age < 0 else " · dato obsoleto"
+    detail = f"{label}: {age:.2f} s (limite {limit:g} s){state}"
+    return {"ok": ok, "detail": detail}
+
+
+def sensor_checks(rtk_status, fix_age, rtcm_connected, rtcm_age, imu_age):
+    rtk = (_freshness("RTK FIX", fix_age, MAX_FIX_AGE_S) if rtk_status == "FIX"
+           else {"ok": False, "detail": f"RTK FIX assente (stato {rtk_status or 'sconosciuto'})"})
+    rtcm = (_freshness("Correzioni RTCM", rtcm_age, MAX_RTCM_AGE_S) if rtcm_connected
+            else {"ok": False, "detail": "Correzioni RTCM non connesse"})
+    return {"rtk": rtk, "rtcm": rtcm, "imu": _freshness("IMU", imu_age, MAX_IMU_AGE_S)}
 
 def _distance_to_segment(point, start, end):
     vx, vy = end[0] - start[0], end[1] - start[1]
@@ -83,13 +114,14 @@ class OrderedRoute:
         return self.point_ahead(lookahead), best_distance, self.distances[-1] - self.progress
 
     def point_ahead(self, distance):
-        target_distance = min(self.distances[-1], self.progress + distance)
-        for index, (start, end) in enumerate(zip(self.path, self.path[1:])):
-            along, until = self.distances[index:index + 2]
-            if target_distance <= until:
-                fraction = (target_distance - along) / (until - along)
-                return tuple(a + (b - a) * fraction for a, b in zip(start, end))
-        raise ValueError("Avanzamento lungo la traccia indisponibile")
+        return self.point_at(self.progress + distance)
+
+    def point_at(self, distance):
+        distance = max(0.0, min(self.distances[-1], distance))
+        index = max(0, bisect_left(self.distances, distance) - 1)
+        along, until = self.distances[index:index + 2]
+        fraction = (distance - along) / (until - along)
+        return tuple(a + (b - a) * fraction for a, b in zip(self.path[index], self.path[index + 1]))
 
     def adaptive_target(self, pose, yaw, nominal):
         def bearing(target):
@@ -182,6 +214,13 @@ class RouteReplay:
                     raise ValueError("La traccia esce dal geofence o passa troppo vicina al bordo")
         self.length_m = sum(math.dist(a, b) for a, b in zip(self.path, self.path[1:]))
 
+    def latlon_at(self, point):
+        east, north = point
+        lat = self.origin_lat + math.degrees(north / EARTH_RADIUS_M)
+        mean = math.radians((lat + self.origin_lat) / 2)
+        lon = self.origin_lon + math.degrees(east / (EARTH_RADIUS_M * math.cos(mean)))
+        return lat, lon
+
     @staticmethod
     def _recorded_output(point):
         if point.get("dry_run"):
@@ -254,21 +293,18 @@ class RouteReplay:
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
                   "goal_distance_m": None, "heading_source": None}
-        if rtk_status != "FIX":
-            result["reason"] = "RTK FIX assente"
-            return result
-        if not rtcm_connected:
-            result["reason"] = "Correzioni RTCM non connesse"
-            return result
+        checks = sensor_checks(rtk_status, sample_age(now, fix_timestamp), rtcm_connected,
+                               rtcm_age_seconds, imu_age_seconds)
+        result["sensor_checks"] = checks
+        for name in ("rtk", "rtcm"):
+            if not checks[name]["ok"]:
+                result["reason"] = checks[name]["detail"]
+                return result
         try:
-            age = _finite(now, "ora") - _finite(fix_timestamp, "fix timestamp")
-            correction_age = _finite(rtcm_age_seconds, "eta RTCM")
             x, y = latlon_to_local_xy(_finite(lat, "lat"), _finite(lon, "lon"), self.origin_lat, self.origin_lon)
         except ValueError as exc:
             result["reason"] = str(exc)
-            return result
-        if not (0 <= age <= 1.5) or not (0 <= correction_age <= 3.0):
-            result["reason"] = "Posizione o correzioni RTCM obsolete"
+            checks["rtk"] = {"ok": False, "detail": str(exc)}
             return result
         try:
             if measured_heading_deg is not None:
@@ -276,21 +312,22 @@ class RouteReplay:
                 result["heading_source"] = "Misura GNSS di calibrazione"
             elif (speed_kmh is not None and _finite(speed_kmh, "velocita GNSS") >= 1.8
                     and course_age_seconds is not None
-                    and 0 <= _finite(course_age_seconds, "eta course GNSS") <= 1.5):
+                    and 0 <= _finite(course_age_seconds, "eta course GNSS") <= MAX_FIX_AGE_S):
                 yaw = math.radians(90.0 - _finite(course_over_ground_deg, "course GNSS"))
                 result["heading_source"] = "GNSS course over ground"
             elif imu_yaw_sign in (-1, 1) and imu_yaw_offset_deg is not None:
-                imu_age = _finite(imu_age_seconds, "eta IMU")
-                if not (0 <= imu_age <= 0.5):
-                    result["reason"] = "IMU obsoleta"
+                if not checks["imu"]["ok"]:
+                    result["reason"] = checks["imu"]["detail"]
                     return result
-                yaw = math.radians(_finite(imu_yaw_offset_deg, "offset IMU") + imu_yaw_sign * _finite(imu_yaw_deg, "yaw IMU"))
                 result["heading_source"] = "IMU calibrata"
+                yaw = math.radians(_finite(imu_yaw_offset_deg, "offset IMU") + imu_yaw_sign * _finite(imu_yaw_deg, "yaw IMU"))
             else:
                 result["reason"] = "Orientamento indisponibile: serve movimento GNSS o IMU calibrata"
                 return result
         except ValueError as exc:
             result["reason"] = str(exc)
+            if result["heading_source"] == "IMU calibrata":
+                checks["imu"] = {"ok": False, "detail": str(exc)}
             return result
         pose = (x, y)
         clearance = self.boundary_clearance(pose)

@@ -16,7 +16,7 @@ import time
 
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
-from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, _finite, load_mission
+from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, _finite, load_mission, sample_age
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,16 +24,29 @@ MISSION = "avantiDritto1_sola_andata_1795443165.json"
 GEOFENCE = "GeofenceTOTALEprove.geojson"
 PERIOD_S = 0.2
 HOLD_TIMEOUT_S = 0.8
+MAX_WEB_CONTROL_GAP_S = 1.0
+MAX_MOTOR_RAMP_INTERVAL_S = 0.5
+WEB_TRACK_ERROR_M = 3.0
+WEB_APPROACH_ERROR_M = 1.0
 READY_TIMEOUT_S = 120.0
 MAX_RUN_S = 240.0
 MAX_APPROACH_RUN_S = 360.0
 STRAIGHT_ALIGNMENT_DEG = 45
 STRAIGHT_ENTRY_RADIUS_M = 3.0
 ENTRY_RADII_M = (0.1, 0.2, 0.5, STRAIGHT_ENTRY_RADIUS_M)
+SECONDS_PER_DAY = 86400
+MAX_FIX_CLOCK_DIFFERENCE_S = 1.5
+RESUME_MIN_DISTANCE_M = 1.0
+RESUME_MAX_ADVANCE_M = 3.2
+RESUME_JOIN_RADIUS_M = 0.5
 
 
 class RouteStop(Exception):
     """The active run must end and both motors must return to neutral."""
+
+    def __init__(self, reason, *, checks=None):
+        super().__init__(reason)
+        self.checks = checks
 
 
 def angle_delta(degrees):
@@ -120,9 +133,39 @@ def straight_approach(start, goal, departure_deg, arrival_deg, clearance, margin
     return length, points
 
 
+def resume_entry(ordered, progress, pose, heading, clearance, margin):
+    """Find a short, aligned connection on the branch after the saved progress."""
+    finish = ordered.distances[-1]
+    if not 0 <= progress < finish - RESUME_JOIN_RADIUS_M:
+        raise RouteStop("Nessun tratto utile dopo il punto di arresto")
+    stop = min(progress + RESUME_MAX_ADVANCE_M, finish - RESUME_JOIN_RADIUS_M)
+    offsets = {0.0, stop - progress}
+    offsets.update(ordered.distances[i] - progress for i in range(len(ordered.distances))
+                   if progress <= ordered.distances[i] <= stop)
+    offsets.update(i / 10 for i in range(1, math.floor(10 * (stop - progress)) + 1))
+    ordered.progress = progress
+    candidates = []
+    for advance in offsets:
+        goal = ordered.point_ahead(advance)
+        distance = math.dist(pose, goal)
+        if distance >= RESUME_MIN_DISTANCE_M:
+            candidates.append((distance, advance, goal))
+    for _, advance, goal in sorted(candidates):
+        ahead = ordered.point_ahead(advance + RESUME_JOIN_RADIUS_M)
+        if math.dist(goal, ahead) < 0.01:
+            continue
+        arrival = math.degrees(math.atan2(ahead[1] - goal[1], ahead[0] - goal[0]))
+        try:
+            length, path = straight_approach(pose, goal, heading, arrival, clearance, margin)
+        except RouteStop:
+            continue
+        return progress + advance, length, path
+    raise RouteStop("Nessun raccordo di ripresa valido in avanti. Riposiziona il Rover")
+
+
 class RoverFollower:
     def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None,
-                 allow_loop=False, adaptive=False):
+                 allow_loop=False, adaptive=False, resume_from_m=None):
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
         if profile.get("wheels_verified") is not True:
@@ -134,6 +177,8 @@ class RoverFollower:
         self.approach_reference = approach_reference
         self.straight = straight
         self.entry_radius = entry_radius if entry_radius is not None else (STRAIGHT_ENTRY_RADIUS_M if straight else 0.5)
+        self.resume_from_m = resume_from_m
+        self.approach_goal = self.entry_radius if resume_from_m is None else RESUME_JOIN_RADIUS_M
         self.loop = allow_loop and math.dist(route.path[0], route.path[-1]) < 2.0
         self.ordered = None
         self.adaptive = adaptive
@@ -146,9 +191,21 @@ class RoverFollower:
             raise ValueError("imu_yaw_sign deve essere -1 oppure +1")
         self.cruise = _finite(profile.get("cruise_mps"), "velocita di crociera")
         self.max_speed = _finite(profile.get("max_speed_mps"), "velocita massima")
+        self.slowdown_speed = _finite(profile.get("slowdown_start_mps", 0.8 * self.max_speed),
+                                      "velocita iniziale di riduzione")
+        self.rmc_speed_limit = self.max_speed
+        self.rmc_slowdown_speed = self.slowdown_speed
+        if adaptive:
+            self.rmc_speed_limit = _finite(profile.get("rmc_stop_mps", self.max_speed), "limite velocita GNSS RMC")
+            self.rmc_slowdown_speed = _finite(profile.get("rmc_slowdown_start_mps", self.slowdown_speed),
+                                             "velocita iniziale di riduzione GNSS RMC")
+            if not 0 < self.rmc_slowdown_speed < self.rmc_speed_limit:
+                raise ValueError("Soglie velocita GNSS RMC non valide")
         self.clearance = _finite(profile.get("clearance_m"), "margine di arresto")
         if not (0 < self.cruise < self.max_speed <= 0.7 and self.clearance >= route.margin_m):
             raise ValueError("Velocita o margine di arresto fuori dai limiti della prova")
+        if not 0 < self.slowdown_speed < self.max_speed:
+            raise ValueError("La velocita iniziale di riduzione deve essere inferiore al limite")
         self.run_seconds = max(120.0, 30.0 + 1.25 * route.length_m / self.cruise)
         if self.run_seconds > MAX_RUN_S:
             raise ValueError("Il percorso supera la durata massima della prova supervisionata")
@@ -164,6 +221,8 @@ class RoverFollower:
         self.progress_pose = None
         self.progress_at = None
         self.last_fix = None
+        self.fix_speed = None
+        self.fix_interval = None
 
     def _position(self, gps):
         return latlon_to_local_xy(gps["lat"], gps["lon"], self.route.origin_lat, self.route.origin_lon)
@@ -176,7 +235,8 @@ class RoverFollower:
 
     def align(self, gps, imu, rtcm, now):
         """Anchor live IMU yaw to the departure direction after manual alignment."""
-        self.ordered = OrderedRoute(self.mission_route.path) if self.loop or self.adaptive else None
+        self._fix_epoch(gps)
+        self.ordered = OrderedRoute(self.mission_route.path) if self.loop or self.adaptive or self.resume_from_m is not None else None
         start = self.route.path[0]
         pose = self._position(gps)
         distance = math.dist(pose, start)
@@ -197,7 +257,14 @@ class RoverFollower:
             if any(abs(angle_delta(math.degrees(item) - offset)) > 10 for item in offsets):
                 raise RouteStop("Direzione GNSS e yaw incoerenti nella registrazione di riferimento")
             actual_heading = self.yaw_sign * yaw + offset
-            if distance > self.entry_radius:
+            if self.resume_from_m is not None:
+                progress, length, path = resume_entry(
+                    self.ordered, self.resume_from_m, pose, actual_heading,
+                    self.mission_route.boundary_clearance, self.clearance,
+                )
+                self.ordered.progress = progress
+                self._set_approach(length, path)
+            elif distance > self.entry_radius:
                 if self.straight:
                     length, path = straight_approach(
                         pose, start, actual_heading, heading, self.route.boundary_clearance, self.clearance,
@@ -207,37 +274,46 @@ class RoverFollower:
                         pose, math.radians(actual_heading), start, math.radians(heading),
                         self.route.boundary_clearance, self.clearance,
                     )
-                deadline = self.run_seconds + 20 + 1.25 * length / self.cruise
-                if deadline > MAX_APPROACH_RUN_S:
-                    raise RouteStop("Raccordo e missione superano il tempo massimo")
-                self.route = copy(self.mission_route)
-                self.route.path = path
-                self.route.length_m = length
-                self.approaching = True
-                self.run_seconds = deadline
+                self._set_approach(length, path)
             elif abs(angle_delta(actual_heading - heading)) > (STRAIGHT_ALIGNMENT_DEG if self.straight else 35):
                 raise RouteStop("Rover vicino alla partenza ma orientato fuori dalla traccia")
-        elif distance > 0.5:
-            raise RouteStop("Posiziona il rover entro 0,5 m dalla partenza")
+        else:
+            if self.resume_from_m is not None:
+                raise RouteStop("Serve una posa di riferimento valida per la ripresa")
+            if distance > 0.5:
+                raise RouteStop("Posiziona il rover entro 0,5 m dalla partenza")
         result = self._guidance(gps, imu, rtcm, now, offset)
         self.yaw_offset = offset
         return result
 
+    def _set_approach(self, length, path):
+        deadline = self.run_seconds + 20 + 1.25 * length / self.cruise
+        if deadline > MAX_APPROACH_RUN_S:
+            raise RouteStop("Raccordo e missione superano il tempo massimo")
+        self.route = copy(self.mission_route)
+        self.route.path = path
+        self.route.length_m = length
+        self.approaching = True
+        self.run_seconds = deadline
+
     def _guidance(self, gps, imu, rtcm, now, offset):
+        cross_limit = 0.8
+        if self.adaptive:
+            cross_limit = WEB_APPROACH_ERROR_M if self.approaching else WEB_TRACK_ERROR_M
         result = self.route.guidance(
             lat=gps["lat"], lon=gps["lon"], rtk_status=gps["rtk_status"],
             fix_timestamp=gps["last_update"], now=now,
-            imu_yaw_deg=imu["yaw"], imu_age_seconds=now - imu["last_update"],
+            imu_yaw_deg=imu.get("yaw"), imu_age_seconds=sample_age(now, imu.get("last_update")),
             imu_yaw_offset_deg=offset, imu_yaw_sign=self.yaw_sign,
             rtcm_age_seconds=rtcm["age_seconds"], rtcm_connected=rtcm["connected"],
-            goal_radius_m=self.entry_radius if self.approaching else 0.5,
+            goal_radius_m=self.approach_goal if self.approaching else 0.5,
             entry_extension_m=self.entry_radius if self.straight and not self.approaching else 0,
             ordered=None if self.approaching else self.ordered,
-            adaptive=self.adaptive, cross_limit_m=2.0 if self.adaptive and not self.approaching else 0.8,
+            adaptive=self.adaptive, cross_limit_m=cross_limit,
             allow_pivot=self.adaptive and self.motors.reverse_curves is not None,
         )
         if not result["ready"]:
-            raise RouteStop(result["reason"])
+            raise RouteStop(result["reason"], checks=result["sensor_checks"])
         if result["boundary_clearance_m"] < self.clearance:
             raise RouteStop("Margine di arresto dal geofence insufficiente")
         return result
@@ -245,8 +321,11 @@ class RoverFollower:
     def step(self, gps, imu, rtcm, now, tick, elapsed):
         if self.yaw_offset is None:
             raise RouteStop("Orientamento iniziale non acquisito")
-        if not (0 < elapsed <= 0.5):
+        max_gap = MAX_WEB_CONTROL_GAP_S if self.adaptive else MAX_MOTOR_RAMP_INTERVAL_S
+        if not (0 < elapsed <= max_gap):
             raise RouteStop("Ritardo nel ciclo di controllo")
+        # A longer gap must not increase the maximum change in a single motor command.
+        elapsed = min(elapsed, MAX_MOTOR_RAMP_INTERVAL_S)
         try:
             result = self._guidance(gps, imu, rtcm, now, self.yaw_offset)
         except RouteStop as exc:
@@ -263,19 +342,16 @@ class RoverFollower:
             result = self._guidance(gps, imu, rtcm, now, self.yaw_offset)
         result["phase"] = "raccordo" if self.approaching else "traccia"
 
-        course_time = gps.get("course_update", 0.0)
-        if 0 <= now - course_time <= 1.5:
-            ground_speed = _finite(gps.get("speed_kmh"), "velocita GNSS") / 3.6
-            if ground_speed > self.max_speed:
-                raise RouteStop("Velocita GNSS oltre il limite")
-            if ground_speed >= 0.5:
-                gps_yaw = 90 - _finite(gps.get("heading"), "direzione GNSS")
-                imu_yaw = self.yaw_offset + self.yaw_sign * imu["yaw"]
-                disagreement = abs((gps_yaw - imu_yaw + 180) % 360 - 180)
-                if disagreement > 45:
-                    raise RouteStop("Direzione GNSS e IMU incoerenti")
-
         pose = self._position(gps)
+        ground_speed, fix_speed = self._check_speed(gps, pose, now)
+        course_time = gps.get("course_update", 0.0)
+        if ground_speed is not None and ground_speed >= 0.5 and 0 <= now - course_time <= 1.5:
+            gps_yaw = 90 - _finite(gps.get("heading"), "direzione GNSS")
+            imu_yaw = self.yaw_offset + self.yaw_sign * imu["yaw"]
+            disagreement = abs((gps_yaw - imu_yaw + 180) % 360 - 180)
+            if disagreement > 45:
+                raise RouteStop("Direzione GNSS e IMU incoerenti")
+
         if self.approaching:
             yaw = self.yaw_offset + self.yaw_sign * imu["yaw"]
             if self.approach_heading_fix is None:
@@ -287,12 +363,6 @@ class RoverFollower:
                 if abs(angle_delta(direction - mean_yaw)) > 45:
                     raise RouteStop("Spostamento GNSS incoerente con il muso nel raccordo")
                 self.approach_heading_fix = (*pose, yaw)
-        fix_time = gps["last_update"]
-        if self.last_fix is not None and fix_time != self.last_fix[0]:
-            fix_interval = fix_time - self.last_fix[0]
-            if fix_interval <= 0 or math.dist(pose, self.last_fix[1]) > self.max_speed * fix_interval:
-                raise RouteStop("Spostamento GNSS incompatibile con il limite di velocita")
-        self.last_fix = (fix_time, pose)
         bearing_error = result.get("target_heading_error_deg", 0)
         if self.pivot_start is not None or result.get("pivot_required"):
             return self._pivot_step(result, bearing_error, pose, imu["yaw"], tick, elapsed)
@@ -321,14 +391,74 @@ class RoverFollower:
                 traction_pct = max(traction_pct, recorded_pwm, 40)
             if stalled_for >= 3:
                 traction_pct = self.motors.max_pct
+        speed_ceiling = None
+        if self.adaptive:
+            speed_ceiling = self.max_speed
+            for measured, slowdown, limit in ((ground_speed, self.rmc_slowdown_speed, self.rmc_speed_limit),
+                                               (fix_speed, self.slowdown_speed, self.max_speed)):
+                if measured is not None and measured > slowdown:
+                    ratio = (limit - measured) / (limit - slowdown)
+                    speed_ceiling = min(speed_ceiling, self.max_speed * max(0.0, ratio))
+            result.update(gnss_speed_mps=ground_speed, fix_speed_mps=fix_speed, speed_ceiling_mps=speed_ceiling)
         command = self.motors.commands(
             speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
             previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],
             fit_curve=self.loop or self.adaptive, traction_pct=traction_pct,
-            max_center_mps=self.max_speed if self.adaptive else None,
+            max_center_mps=speed_ceiling,
         )
+        result["command_curvature_1pm"] = curvature
         self.previous = command
         return command, result
+
+    def _check_speed(self, gps, pose, now):
+        ground_speed = None
+        stamp = gps.get("speed_update", gps.get("course_update", 0.0))
+        if stamp and 0 <= now - stamp <= 1.5:
+            ground_speed = _finite(gps.get("speed_kmh"), "velocita GNSS") / 3.6
+            if ground_speed < 0:
+                raise RouteStop("Velocita GNSS negativa")
+
+        fix_time = gps["last_update"]
+        utc = self._fix_epoch(gps)
+        if self.last_fix is None:
+            self.last_fix = (fix_time, utc, pose)
+        elif fix_time != self.last_fix[0]:
+            previous_time, previous_utc, previous_pose = self.last_fix
+            receive_interval = fix_time - previous_time
+            interval = receive_interval
+            if utc is not None and previous_utc is not None:
+                # Wrap midnight to the shortest signed interval, preserving backward epochs.
+                half_day = SECONDS_PER_DAY / 2
+                interval = (utc - previous_utc + half_day) % SECONDS_PER_DAY - half_day
+            if interval <= 0 or receive_interval <= 0:
+                raise RouteStop("Spostamento GNSS incompatibile: timestamp FIX non crescente")
+            if abs(interval - receive_interval) > MAX_FIX_CLOCK_DIFFERENCE_S:
+                raise RouteStop(f"Intervallo FIX incoerente (GNSS {interval:.3f} s, "
+                                f"ricezione {receive_interval:.3f} s)")
+            self.fix_interval = interval
+            self.fix_speed = math.dist(pose, previous_pose) / interval
+            self.last_fix = (fix_time, utc, pose)
+
+        for value, limit, reason in (
+                (ground_speed, self.rmc_speed_limit, "Velocita GNSS oltre il limite"),
+                (self.fix_speed, self.max_speed, "Spostamento GNSS incompatibile con il limite di velocita")):
+            if value is not None and value > limit:
+                rmc = "assente" if ground_speed is None else f"{ground_speed:.3f} m/s"
+                fixes = "assente" if self.fix_speed is None else f"{self.fix_speed:.3f} m/s"
+                timing = "assente" if self.fix_interval is None else f"{self.fix_interval:.3f} s"
+                raise RouteStop(f"{reason} (limite {limit:.3f} m/s, RMC {rmc}, "
+                                f"tra FIX {fixes}, PWM SX/DX {self.previous[0]}/{self.previous[1]}%, "
+                                f"intervallo FIX {timing})")
+        return ground_speed, self.fix_speed
+
+    @staticmethod
+    def _fix_epoch(gps):
+        if "fix_utc_sod" not in gps:
+            return None
+        epoch = gps["fix_utc_sod"]
+        if not isinstance(epoch, (int, float)) or not 0 <= epoch < SECONDS_PER_DAY:
+            raise RouteStop("Ora GNSS del FIX assente o non valida")
+        return epoch
 
     def _pivot_step(self, result, error, pose, yaw, tick, elapsed):
         result["phase"] = "rotazione"

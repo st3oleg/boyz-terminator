@@ -8,10 +8,32 @@ from unittest.mock import patch
 
 from modules.follow_route import GEOFENCE, HOLD_TIMEOUT_S, RouteStop
 from modules.pure_pursuit import EARTH_RADIUS_M
-from modules.web_replay import ReplaySession, WebReplay, build_follower
+from modules.route_replay import OrderedRoute
+from modules.web_replay import (
+    RESUME_CACHE_SECONDS, WEB_REPLAY_HOLD_TIMEOUT_S, WEB_REPLAY_REPLY_TIMEOUT_S,
+    ReplaySession, WebReplay, build_follower, guidance_view_frame,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class GuidanceViewTest(unittest.TestCase):
+    def test_view_uses_current_ordered_progress_and_applied_curvature(self):
+        route = OrderedRoute([(0, 0), (15, 0), (30, 0)])
+        frame = guidance_view_frame(route, 10, (9.5, 0.4), 35, [(9, 0.4), (10, 0)], {
+            "target": {"x_east_m": 11.1, "y_north_m": 0.4},
+            "curvature_1pm": 4.0, "command_curvature_1pm": 2.9,
+            "phase": "raccordo", "lookahead_m": 0.8,
+        })
+        self.assertEqual(frame["track"][0], [4, 0])
+        self.assertEqual(frame["track"][-1], [22, 0])
+        self.assertEqual(frame["target"], [11.1, 0.4])
+        self.assertEqual(frame["pose"], [9.5, 0.4])
+        self.assertEqual(frame["curvature"], 2.9)
+        self.assertEqual(frame["remaining_m"], 20)
+        self.assertEqual(frame["connector"], [[9, 0.4], [10, 0]])
+        self.assertLessEqual(len(frame["track"]), 91)
 
 
 class FakeSocket:
@@ -19,8 +41,11 @@ class FakeSocket:
 
     def __init__(self):
         self.messages = asyncio.Queue()
+        self.presence_gate = None
 
     async def send_json(self, message):
+        if message["state"] == "presence" and self.presence_gate is not None:
+            await self.presence_gate.wait()
         self.messages.put_nowait(message)
 
     async def until(self, state):
@@ -46,8 +71,71 @@ class FakeFollower:
 
     def step(self, gps, *_):
         if gps["rtk_status"] != "FIX":
-            raise RouteStop("RTK FIX assente")
+            raise RouteStop("RTK FIX assente", checks={"rtk": {"ok": False, "detail": "RTK FIX assente"}})
         return (10, 10), {}
+
+
+class PresenceDiagnosticsTest(unittest.TestCase):
+    def test_late_and_unmatched_replies_do_not_renew_presence(self):
+        session = ReplaySession(None)
+        session.challenge = ("first", 10)
+        session.accept_hold("first", 10.1)
+        session.challenge = ("second", 10.2)
+        session.accept_hold("first", 10.3)
+        session.accept_hold("second", 10.7)
+        self.assertEqual(session.last_hold, 10)
+        self.assertEqual(session.presence_diagnostics(10.9), {
+            "sent": 0, "accepted": 1, "late": 1, "unmatched": 1,
+            "last_rtt_ms": 100, "last_valid_age_ms": 900,
+        })
+        session.reset_presence()
+        self.assertIsNone(session.presence_diagnostics(11)["last_valid_age_ms"])
+
+    def test_automatic_reply_window_is_distinct_from_manual(self):
+        manual = ReplaySession(None)
+        automatic = ReplaySession(None)
+        manual.challenge = automatic.challenge = ("pulse", 10)
+        manual.accept_hold("pulse", 10.75)
+        automatic.accept_hold("pulse", 10.75, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        self.assertIsNone(manual.last_hold)
+        self.assertEqual(automatic.last_hold, 10)
+        automatic.challenge = ("next", 11)
+        automatic.accept_hold("next", 11.81, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        self.assertEqual(automatic.last_hold, 10)
+
+
+class ResumeCheckpointTest(unittest.TestCase):
+    def setUp(self):
+        def unexpected(*_):
+            self.fail("Trasferire il punto di ripresa non deve comandare i motori")
+
+        self.replay = WebReplay(None, None, unexpected, unexpected, profile_path="unused", fence_path="unused")
+        self.source = ReplaySession(None)
+        self.destination = ReplaySession(None)
+        self.replay.sessions.update((self.source, self.destination))
+        self.source.replay_input = {"mission": {"points": []}}
+        self.source.resume_progress = 6.4
+        self.source.resume_reference = ([(10, 4)], {"fix_timestamp": 100})
+        self.source.interruptions = 7
+
+    def test_reconnect_transfers_progress_once_without_claiming_motors(self):
+        key = self.source.resume_key
+        self.replay.park_checkpoint(self.source, 100)
+        self.replay.owner = self.source
+        self.assertFalse(self.replay.restore_checkpoint(self.destination, key, 102))
+        self.replay.owner = None
+        self.assertTrue(self.replay.restore_checkpoint(self.destination, key, 102))
+        self.assertEqual(self.destination.resume_progress, 6.4)
+        self.assertEqual(self.destination.interruptions, 7)
+        self.assertIsNone(self.source.resume_progress)
+        self.assertIsNone(self.replay.owner)
+        self.assertFalse(self.replay.restore_checkpoint(ReplaySession(None), key, 102))
+
+    def test_reconnect_cannot_restore_an_expired_checkpoint(self):
+        self.replay.park_checkpoint(self.source, 100)
+        self.assertFalse(self.replay.restore_checkpoint(self.destination, self.source.resume_key,
+                                                        100 + RESUME_CACHE_SECONDS))
+        self.assertIsNone(self.destination.resume_progress)
 
 
 class WebReplayTest(unittest.IsolatedAsyncioTestCase):
@@ -75,14 +163,15 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
 
     async def hold(self):
         pulse = await self.socket.until("presence")
-        self.session.accept_hold(pulse["challenge"], time.monotonic())
+        self.session.accept_hold(pulse["challenge"], time.monotonic(), reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
         await self.socket.until("running")
         self.assertEqual(await asyncio.wait_for(self.commands.get(), 1), (10, 10))
 
     async def test_stale_presence_never_starts_and_stop_releases_ownership(self):
         await self.socket.until("ready")
         pulse = await self.socket.until("presence")
-        self.session.accept_hold(pulse["challenge"], time.monotonic() + HOLD_TIMEOUT_S)
+        self.session.accept_hold(pulse["challenge"], time.monotonic() + WEB_REPLAY_HOLD_TIMEOUT_S,
+                                 reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
         await self.socket.until("presence")
         self.assertTrue(self.commands.empty())
         self.replay.stop("Arresto operatore")
@@ -94,6 +183,47 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         await self.hold()
         status = await self.socket.until("stopped")
         self.assertIn("presenza", status["detail"])
+        self.assertEqual(status["presence"]["accepted"], 1)
+        self.assertGreaterEqual(status["presence"]["last_valid_age_ms"], round(1000 * WEB_REPLAY_HOLD_TIMEOUT_S))
+        commands = []
+        while not self.commands.empty():
+            commands.append(self.commands.get_nowait())
+        self.assertEqual(commands[-1], (0, 0))
+
+    async def test_slow_presence_send_does_not_hold_the_control_loop(self):
+        pulse = await self.socket.until("presence")
+        sending = asyncio.Event()
+        release = asyncio.Event()
+        drive_during_send = asyncio.Event()
+        send_status = self.session.status
+        drive = self.replay.drive
+
+        async def hold_status(state, detail, **extra):
+            if state == "presence":
+                sending.set()
+                await release.wait()
+            await send_status(state, detail, **extra)
+
+        def watch_drive(*command):
+            if sending.is_set() and not release.is_set() and command == (10, 10):
+                drive_during_send.set()
+            drive(*command)
+
+        # Test ordering rather than competing with the 250 ms send timeout.
+        with patch.object(self.session, "status", hold_status), patch.object(self.replay, "drive", watch_drive):
+            self.session.accept_hold(pulse["challenge"], time.monotonic())
+            try:
+                await asyncio.wait_for(drive_during_send.wait(), 0.75)
+            finally:
+                release.set()
+
+    async def test_presence_send_timeout_stops_motors(self):
+        pulse = await self.socket.until("presence")
+        self.socket.presence_gate = asyncio.Event()
+        self.session.accept_hold(pulse["challenge"], time.monotonic())
+        await self.socket.until("running")
+        await self.socket.until("stopped")
+        self.assertEqual(self.session.stop_reason, "Connessione con l’operatore interrotta")
         commands = []
         while not self.commands.empty():
             commands.append(self.commands.get_nowait())
@@ -110,6 +240,7 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         self.fix = "FLOAT"
         status = await self.socket.until("stopped")
         self.assertEqual(status["detail"], "RTK FIX assente")
+        self.assertFalse(status["checks"]["rtk"]["ok"])
         self.assertEqual(self.commands.get_nowait(), (0, 0))
 
     async def test_connection_closed_neutralizes_motion(self):
@@ -118,6 +249,58 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 1)
         self.assertEqual(self.commands.get_nowait(), (0, 0))
         self.assertIsNone(self.replay.owner)
+
+
+class ManualReplayTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.socket = FakeSocket()
+        self.session = ReplaySession(self.socket)
+        self.commands = asyncio.Queue()
+        self.replay = WebReplay(lambda: None, lambda: (0, 0, True), None,
+                                lambda: self.commands.put_nowait((0, 0)),
+                                manual_drive=lambda *command: self.commands.put_nowait(command),
+                                profile_path="unused", fence_path="unused")
+
+    async def asyncTearDown(self):
+        task = self.replay.manual_task
+        self.replay.stop_manual("Fine test")
+        if task is not None:
+            await asyncio.wait_for(task, 2)
+
+    async def test_manual_requires_intent_and_stops_immediately_on_release(self):
+        self.replay.arm_manual(self.session, "forward")
+        pulse = await self.socket.until("manual_presence")
+        self.assertTrue(self.commands.empty())
+        self.session.accept_hold(pulse["challenge"], time.monotonic())
+        self.assertEqual(await asyncio.wait_for(self.commands.get(), 1), (4, 4))
+        with self.assertRaisesRegex(RouteStop, "in uso"):
+            self.replay.arm_manual(ReplaySession(FakeSocket()), "reverse")
+        self.replay.stop_manual("Comando manuale rilasciato")
+        self.assertEqual(self.commands.get_nowait(), (0, 0))
+        await self.socket.until("manual_stopped")
+        self.assertFalse(self.replay.owns_motors)
+
+    async def test_manual_watchdog_stops_without_a_new_presence_reply(self):
+        self.replay.arm_manual(self.session, "forward")
+        pulse = await self.socket.until("manual_presence")
+        self.session.accept_hold(pulse["challenge"], time.monotonic())
+        await asyncio.wait_for(self.commands.get(), 1)
+        report = await self.socket.until("manual_stopped")
+        self.assertEqual(report["detail"], "Presenza manuale scaduta")
+        commands = []
+        while not self.commands.empty():
+            commands.append(self.commands.get_nowait())
+        self.assertEqual(commands[-1], (0, 0))
+
+    async def test_manual_is_exclusive_with_automatic_drive_and_limited_during_measurement(self):
+        self.replay.owner = ReplaySession(FakeSocket())
+        with self.assertRaisesRegex(RouteStop, "in uso"):
+            self.replay.arm_manual(self.session, "forward")
+        self.replay.owner = None
+        self.session.started_measurement = time.monotonic()
+        with self.assertRaisesRegex(RouteStop, "solo la marcia in avanti"):
+            self.replay.arm_manual(self.session, "reverse")
+        self.assertTrue(self.commands.empty())
 
 
 class ReplayFenceTest(unittest.TestCase):

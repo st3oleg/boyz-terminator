@@ -3,7 +3,10 @@
   "physical_estop_verified": true,
   "imu_yaw_sign": 1,
   "cruise_mps": 0.27,
+  "slowdown_start_mps": 0.40,
   "max_speed_mps": 0.50,
+  "rmc_slowdown_start_mps": 1.0,
+  "rmc_stop_mps": 2.0,
   "clearance_m": 2.0,
   "motor_calibration": {
     "track_width_m": 0.68,

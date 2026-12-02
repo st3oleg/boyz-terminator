@@ -13,6 +13,18 @@ import serial
 FIX_TIMEOUT_SECONDS = 3.0
 
 
+def gga_seconds_of_day(value: str) -> float | None:
+    whole, separator, fraction = value.partition(".")
+    if not (len(whole) == 6 and whole.isascii() and whole.isdigit()):
+        return None
+    if separator and not (fraction.isascii() and fraction.isdigit()):
+        return None
+    hour, minute, seconds = int(whole[:2]), int(whole[2:4]), float(value[4:])
+    if hour >= 24 or minute >= 60 or seconds >= 60:
+        return None
+    return hour * 3600 + minute * 60 + seconds
+
+
 class GPSReader:
     def __init__(self, port="/dev/ttyS0", baudrate=115200, timeout=1.0, *, on_nmea=None):
         self.port = port
@@ -35,8 +47,10 @@ class GPSReader:
             "satellites": 0,
             "rtk_status": "NO FIX",
             "speed_kmh": 0.0,
+            "speed_update": 0.0,
             "heading": 0.0,
             "course_update": 0.0,
+            "fix_utc_sod": None,
             "last_update": 0.0
         }
 
@@ -72,23 +86,28 @@ class GPSReader:
                 "1": "SINGLE",
                 "2": "DGPS"
             }
-            rtk_status = rtk_map.get(quality, "NO FIX")
+            valid_coordinates = 0 < abs(lat) <= 90 and 0 < abs(lon) <= 180
+            rtk_status = rtk_map.get(quality, "NO FIX") if valid_coordinates else "NO FIX"
 
+            fix_epoch = gga_seconds_of_day(parts[1])
             with self.lock:
-                if lat != 0.0 and lon != 0.0:
-                    self.data["lat"] = lat
-                    self.data["lon"] = lon
+                timestamp = time.time()
+                duplicate = fix_epoch is not None and fix_epoch == self.data["fix_utc_sod"]
+                if not duplicate:
+                    if valid_coordinates:
+                        self.data["lat"] = lat
+                        self.data["lon"] = lon
+                    self.data["fix_utc_sod"] = fix_epoch
+                    self.data["last_update"] = timestamp
                 self.data["alt"] = round(alt, 2)
                 self.data["satellites"] = sats
-                self.data["rtk_status"] = rtk_status
-                timestamp = time.time()
-                self.data["last_update"] = timestamp
+                # A repeated epoch can invalidate the last fix, but cannot refresh it.
+                if not duplicate or rtk_status != "FIX":
+                    self.data["rtk_status"] = rtk_status
                 # GGA UTC identifies the fix epoch even when serial delivery jitters.
                 fix_second = parts[1].split(".", 1)[0]
                 if (
-                    rtk_status != "NO FIX" and lat != 0.0 and lon != 0.0
-                    and abs(lat) <= 90 and abs(lon) <= 180
-                    and len(fix_second) == 6 and fix_second.isascii() and fix_second.isdigit()
+                    rtk_status != "NO FIX" and fix_epoch is not None
                     and fix_second != self._scatter_second
                 ):
                     self._scatter_second = fix_second
@@ -101,11 +120,13 @@ class GPSReader:
         parts = line.split(',')
         if len(parts) >= 9 and parts[2] == 'A':
             speed_knots = float(parts[7]) if parts[7] else 0.0
+            timestamp = time.time()
             with self.lock:
                 self.data["speed_kmh"] = round(speed_knots * 1.852, 2)
+                self.data["speed_update"] = timestamp if parts[7] else 0.0
                 if parts[8]:
                     self.data["heading"] = round(float(parts[8]), 1)
-                    self.data["course_update"] = time.time()
+                    self.data["course_update"] = timestamp
 
     def _worker(self):
         while self.running:

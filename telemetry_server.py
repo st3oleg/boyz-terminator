@@ -416,7 +416,7 @@ def stop_all_motors():
         motors.stop()
 
 
-def apply_replay_speeds(sx, dx):
+def apply_replay_speeds(sx, dx, *, source="replay"):
     global pwr_sx, pwr_dx, driver_pwr_sx, driver_pwr_dx
     global last_motor_command, last_motor_command_timestamp
     if motors is None or is_dry_run:
@@ -425,8 +425,13 @@ def apply_replay_speeds(sx, dx):
     motors.set_motors(sx, dx)
     pwr_sx = driver_pwr_sx = sx
     pwr_dx = driver_pwr_dx = dx
-    last_motor_command = "replay"
+    last_motor_command = source
     last_motor_command_timestamp = time.time()
+
+
+def apply_replay_manual_speeds(sx, dx):
+    left, right = _trimmed_motor_outputs(sx, dx, motor_trim_pct)
+    apply_replay_speeds(max(-50, min(50, left)), max(-50, min(50, right)), source="replay_manual")
 
 
 web_replay = WebReplay(
@@ -436,6 +441,7 @@ web_replay = WebReplay(
     apply_replay_speeds, stop_all_motors,
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
+    manual_drive=apply_replay_manual_speeds,
 )
 
 
@@ -774,7 +780,7 @@ async def ws_handler(request):
                             _record_motor_event("dry_run_stop")
 
                     elif msg_type == "set_motor_trim":
-                        if web_replay.owner is not None:
+                        if web_replay.owns_motors:
                             continue
                         old_trim = motor_trim_pct
                         try:
@@ -810,7 +816,7 @@ async def ws_handler(request):
                         cmd = cmd_data.get("cmd", "").lower()
                         if cmd in (' ', 'stop', 'estop'):
                             web_replay.stop("Arresto dalla teleoperazione")
-                        if web_replay.owner is not None:
+                        if web_replay.owns_motors:
                             continue
 
                         if cmd in ('w', 'arrowup'):
@@ -863,7 +869,7 @@ async def ws_handler(request):
                             }))
 
                     elif msg_type == "start_record":
-                        if record_save_in_progress or web_replay.owner is not None:
+                        if record_save_in_progress or web_replay.owns_motors:
                             continue
                         requested_name = cmd_data.get("mission_name", "Filare")
                         if not isinstance(requested_name, str):
@@ -970,7 +976,7 @@ async def watchdog_task():
     global last_heartbeat, last_motor_command, last_motor_command_timestamp
     while True:
         await asyncio.sleep(0.1)
-        if web_replay.owner is None and (time.time() - last_heartbeat) > WATCHDOG_TIMEOUT:
+        if not web_replay.owns_motors and (time.time() - last_heartbeat) > WATCHDOG_TIMEOUT:
             if pwr_sx != 0 or pwr_dx != 0:
                 stop_all_motors()
                 last_motor_command = "watchdog_stop"

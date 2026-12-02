@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from modules.follow_route import RoverFollower, RouteStop, supervise
+from modules.follow_route import RoverFollower, RouteStop, resume_entry, supervise
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, list_mission_history, load_mission
 
@@ -93,7 +93,32 @@ class RouteReplayTests(unittest.TestCase):
 
     def test_bad_fix_and_stale_fix_block(self):
         self.assertIn("FIX", self.route.preview(**(self.live | {"rtk_status": "FLOAT"}))["reason"])
-        self.assertIn("obsolete", self.route.preview(**(self.live | {"fix_timestamp": 7}))["reason"])
+        self.assertIn("RTK FIX: 3.00 s (limite 1.5 s)", self.route.preview(**(self.live | {"fix_timestamp": 7}))["reason"])
+
+    def test_motion_checks_report_the_specific_stale_sensor_and_its_age(self):
+        for field, value, key, reason in [
+            ("fix_timestamp", 8.4, "rtk", "RTK FIX: 1.60 s (limite 1.5 s)"),
+            ("rtcm_age_seconds", 4.1, "rtcm", "Correzioni RTCM: 4.10 s (limite 4 s)"),
+            ("imu_age_seconds", 0.6, "imu", "IMU: 0.60 s (limite 0.5 s)"),
+        ]:
+            with self.subTest(sensor=key):
+                result = self.route.guidance(**(self.live | {field: value}))
+                self.assertFalse(result["ready"])
+                self.assertIn(reason, result["reason"])
+                self.assertFalse(result["sensor_checks"][key]["ok"])
+                self.assertTrue(all(check["ok"] for name, check in result["sensor_checks"].items() if name != key))
+
+    def test_rtcm_age_limit_still_requires_a_live_connection(self):
+        self.assertTrue(self.route.guidance(**(self.live | {"rtcm_age_seconds": 4.0}))["ready"])
+        disconnected = self.route.guidance(**(self.live | {"rtcm_age_seconds": 0.1, "rtcm_connected": False}))
+        self.assertFalse(disconnected["ready"])
+        self.assertIn("non connesse", disconnected["reason"])
+
+    def test_motion_checks_distinguish_missing_and_future_timestamps(self):
+        missing = self.route.guidance(**(self.live | {"rtcm_age_seconds": None}))
+        self.assertIn("età del dato indisponibile", missing["reason"])
+        future = self.route.guidance(**(self.live | {"fix_timestamp": 11}))
+        self.assertIn("orario futuro", future["reason"])
         self.assertIn("RTCM", self.route.preview(**(self.live | {"rtcm_connected": False}))["reason"])
 
     def test_heading_and_boundary_are_required(self):
@@ -277,6 +302,136 @@ class ActuationTests(unittest.TestCase):
     def test_route_steers_and_stops_at_goal(self):
         commands = self.drive("Meta raggiunta")
         self.assertTrue(any(l != r for l, r in commands))
+
+    def test_web_cross_track_limits_are_independent_for_track_and_connector(self):
+        follower = RoverFollower(RouteReplay(mission(), fence()), self.profile, adaptive=True)
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+
+        def gps_at(north):
+            return {"lat": ORIGIN_LAT + math.degrees(north / EARTH_RADIUS_M), "lon": ORIGIN_LON,
+                    "rtk_status": "FIX", "last_update": 100}
+
+        follower.align(gps_at(0), imu, rtcm, 100)
+        self.assertTrue(follower._guidance(gps_at(2.9), imu, rtcm, 100, 0)["ready"])
+        with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 3 m"):
+            follower._guidance(gps_at(3.1), imu, rtcm, 100, 0)
+        follower.approaching = True
+        self.assertTrue(follower._guidance(gps_at(0.9), imu, rtcm, 100, 0)["ready"])
+        with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 1 m"):
+            follower._guidance(gps_at(1.1), imu, rtcm, 100, 0)
+
+    def test_web_allows_one_second_control_gap_without_increasing_motor_ramp_step(self):
+        follower = RoverFollower(RouteReplay(mission(), fence()), self.profile, adaptive=True)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(gps, imu, rtcm, 100)
+        command, _ = follower.step(gps, imu, rtcm, 100, 0, 1.0)
+        self.assertEqual(command, (10, 10))
+        with self.assertRaisesRegex(RouteStop, "Ritardo nel ciclo di controllo"):
+            follower.step(gps, imu, rtcm, 100, 1.01, 1.01)
+
+    def test_web_tapers_traction_before_limit_and_reports_rmc_and_fix_speed_on_stop(self):
+        profile = {**self.profile, "max_speed_mps": 0.5, "slowdown_start_mps": 0.4}
+        follower = RoverFollower(RouteReplay(mission(), fence()), profile, adaptive=True)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(gps, imu, rtcm, 100)
+        follower.previous = (18, 18)
+        # RMC speed can be present without a fresh course.
+        moving = {**gps, "speed_kmh": 0.46 * 3.6, "speed_update": 100}
+        command, plan = follower.step(moving, imu, rtcm, 100, 0, 0.2)
+        self.assertEqual(command, (14, 14))
+        self.assertAlmostEqual(plan["speed_ceiling_mps"], 0.2)
+        overspeed = {**moving, "speed_kmh": 0.52 * 3.6, "last_update": 100.2}
+        with self.assertRaisesRegex(RouteStop, r"RMC 0\.520 m/s, tra FIX 0\.000 m/s, PWM SX/DX 14/14%"):
+            follower.step(overspeed, imu, rtcm, 100.2, 0.2, 0.2)
+
+    def test_jump_between_fixes_still_stops_with_missing_rmc_speed(self):
+        profile = {**self.profile, "max_speed_mps": 0.5}
+        follower = RoverFollower(RouteReplay(mission(), fence()), profile, adaptive=True)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(gps, imu, rtcm, 100)
+        follower.step(gps, imu, rtcm, 100, 0, 0.2)
+        east = math.degrees(0.52 / (EARTH_RADIUS_M * math.cos(math.radians(ORIGIN_LAT))))
+        jump = {**gps, "lon": gps["lon"] + east, "last_update": 101}
+        with self.assertRaisesRegex(RouteStop, r"Spostamento GNSS .*RMC assente, tra FIX 0\.520 m/s"):
+            follower.step(jump, {**imu, "last_update": 101}, rtcm, 101, 1, 0.2)
+
+    def test_web_rmc_thresholds_do_not_raise_the_fix_or_motor_limits(self):
+        profile = {**self.profile, "max_speed_mps": 0.5,
+                   "rmc_slowdown_start_mps": 1.0, "rmc_stop_mps": 2.0}
+        follower = RoverFollower(RouteReplay(mission(), fence()), profile, adaptive=True)
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100,
+               "speed_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(gps, imu, rtcm, 100)
+        _, before = follower.step({**gps, "speed_kmh": 3.6}, imu, rtcm, 100, 0, 0.2)
+        self.assertAlmostEqual(before["speed_ceiling_mps"], 0.5)
+        _, taper = follower.step({**gps, "speed_kmh": 1.5 * 3.6}, imu, rtcm, 100, 0.2, 0.2)
+        self.assertAlmostEqual(taper["speed_ceiling_mps"], 0.25)
+        with self.assertRaisesRegex(RouteStop, r"Velocita GNSS oltre il limite \(limite 2\.000 m/s"):
+            follower.step({**gps, "speed_kmh": 2.01 * 3.6}, imu, rtcm, 100, 0.4, 0.2)
+        east = math.degrees(0.52 / (EARTH_RADIUS_M * math.cos(math.radians(ORIGIN_LAT))))
+        jump = {**gps, "lon": gps["lon"] + east, "last_update": 101, "speed_kmh": 3.6}
+        with self.assertRaisesRegex(RouteStop, r"Spostamento GNSS .*limite 0\.500 m/s"):
+            follower.step(jump, {**imu, "last_update": 101}, rtcm, 101, 1, 0.2)
+
+    def test_fix_speed_uses_receiver_interval_even_across_midnight(self):
+        profile = {**self.profile, "max_speed_mps": 0.5}
+        follower = RoverFollower(RouteReplay(mission(), fence()), profile, adaptive=True)
+        first = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX",
+                 "last_update": 100, "fix_utc_sod": 86399.5}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower.align(first, imu, rtcm, 100)
+        follower.step(first, imu, rtcm, 100, 0, 0.2)
+        dx = math.degrees(0.4 / (EARTH_RADIUS_M * math.cos(math.radians(ORIGIN_LAT))))
+        next_fix = {**first, "lon": first["lon"] + dx, "last_update": 100.75, "fix_utc_sod": 0.5}
+        _, plan = follower.step(next_fix, {**imu, "last_update": 100.75}, rtcm, 100.75, 0.75, 0.2)
+        self.assertAlmostEqual(plan["fix_speed_mps"], 0.4)
+        self.assertAlmostEqual(follower.fix_interval, 1.0)
+
+    def test_inconsistent_receiver_interval_cannot_hide_a_position_jump(self):
+        follower = RoverFollower(self.route, self.profile, adaptive=True)
+        follower._check_speed({"last_update": 100, "fix_utc_sod": 20}, (0, 0), 100)
+        with self.assertRaisesRegex(RouteStop, r"Intervallo FIX incoerente .*GNSS 10\.000 s"):
+            follower._check_speed({"last_update": 101, "fix_utc_sod": 30}, (1, 0), 101)
+        with self.assertRaisesRegex(RouteStop, "timestamp FIX non crescente"):
+            follower._check_speed({"last_update": 101, "fix_utc_sod": 19}, (0.2, 0), 101)
+
+    def test_resume_joins_at_least_one_metre_ahead_without_restarting_the_mission(self):
+        route = RouteReplay(mission(), fence())
+        progress = 1.1
+        east_per_degree = EARTH_RADIUS_M * math.cos(math.radians(ORIGIN_LAT)) * math.pi / 180
+        anchor = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON + progress / east_per_degree, "imu_yaw_deg": 0}
+        gps = {**anchor, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower = RoverFollower(route, self.profile, approach_reference=([(0, 0)], anchor),
+                                 straight=True, adaptive=True, entry_radius=5, resume_from_m=progress)
+        self.assertTrue(follower.align(gps, imu, rtcm, 100)["ready"])
+        self.assertTrue(follower.approaching)
+        self.assertGreaterEqual(follower.route.length_m, 1)
+        self.assertGreaterEqual(follower.ordered.progress, progress + 0.99)
+        joined_at = follower.ordered.progress
+        joined = {**gps, "lon": ORIGIN_LON + (joined_at - 0.4) / east_per_degree}
+        _, plan = follower.step(joined, imu, rtcm, 100, 0, 0.2)
+        self.assertEqual(plan["phase"], "traccia")
+        self.assertGreaterEqual(follower.ordered.progress, joined_at)
+        self.assertLess(plan["remaining_route_m"], route.length_m - progress)
+
+    def test_resume_requires_both_alignment_and_geofence_clearance(self):
+        ordered = OrderedRoute([(0, 0), (8, 0)])
+        with self.assertRaisesRegex(RouteStop, "Nessun raccordo di ripresa valido"):
+            resume_entry(ordered, 2, (2, 0), 180, lambda _: 10, 2)
+        with self.assertRaisesRegex(RouteStop, "Nessun raccordo di ripresa valido"):
+            resume_entry(ordered, 2, (2, 0), 0, lambda point: 1 if 2.2 < point[0] < 2.6 else 10, 2)
 
     def test_loop_progress_keeps_the_finish_inactive_until_return(self):
         radius = 3
