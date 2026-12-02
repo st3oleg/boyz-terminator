@@ -30,8 +30,6 @@ MAX_MOTOR_RAMP_INTERVAL_S = 0.5
 WEB_TRACK_ERROR_M = 3.0
 WEB_APPROACH_ERROR_M = 1.0
 READY_TIMEOUT_S = 120.0
-MAX_RUN_S = 240.0
-MAX_APPROACH_RUN_S = 360.0
 STRAIGHT_ALIGNMENT_DEG = 45
 STRAIGHT_ENTRY_RADIUS_M = 3.0
 ENTRY_RADII_M = (0.1, 0.2, 0.5, STRAIGHT_ENTRY_RADIUS_M)
@@ -211,8 +209,6 @@ class RoverFollower:
         if not 0 < self.slowdown_speed < self.max_speed:
             raise ValueError("La velocita iniziale di riduzione deve essere inferiore al limite")
         self.run_seconds = max(120.0, 30.0 + 1.25 * route.length_m / self.cruise)
-        if self.run_seconds > MAX_RUN_S:
-            raise ValueError("Il percorso supera la durata massima della prova supervisionata")
 
         motor_profile = profile.get("motor_calibration")
         if not isinstance(motor_profile, dict):
@@ -314,14 +310,11 @@ class RoverFollower:
         return result
 
     def _set_approach(self, length, path):
-        deadline = self.run_seconds + 20 + 1.25 * length / self.cruise
-        if deadline > MAX_APPROACH_RUN_S:
-            raise RouteStop("Raccordo e missione superano il tempo massimo")
+        self.run_seconds += 20 + 1.25 * length / self.cruise
         self.route = copy(self.mission_route)
         self.route.path = path
         self.route.length_m = length
         self.approaching = True
-        self.run_seconds = deadline
 
     def _guidance(self, gps, imu, rtcm, now, offset):
         cross_limit = 0.8

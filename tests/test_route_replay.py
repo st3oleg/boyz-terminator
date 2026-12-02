@@ -223,6 +223,23 @@ class ActuationTests(unittest.TestCase):
                                   "right_curve": [[0, 0], [1, 50]]},
         }
 
+    def test_long_route_and_approach_can_be_validated_without_fixed_duration_caps(self):
+        scale = EARTH_RADIUS_M * math.pi / 180 * math.cos(math.radians(ORIGIN_LAT))
+        route = RouteReplay({"points": [
+            {"lat": ORIGIN_LAT, "lon": ORIGIN_LON + east / scale, "rtk_status": "FIX"}
+            for east in range(0, 81, 4)
+        ]}, {"type": "Polygon", "coordinates": [[
+            [ORIGIN_LON + east / scale, ORIGIN_LAT + north / scale]
+            for east, north in [(-50, -10), (100, -10), (100, 10), (-50, 10), (-50, -10)]
+        ]]})
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON - 30 / scale, "last_update": 100, "rtk_status": "FIX"}
+        follower = RoverFollower(route, self.profile, gnss_heading_only=True, straight=True,
+                                 approach_reference=(0, gps))
+        self.assertGreater(follower.run_seconds, 240)
+        follower.align(gps, {}, {"connected": True, "age_seconds": 0.1}, 100)
+        self.assertTrue(follower.approaching)
+        self.assertGreater(follower.run_seconds, 360)
+
     def drive(self, expected_stop, *, fault=None):
         tick = start = 10.0
         x = y = yaw = 0.0

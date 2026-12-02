@@ -55,6 +55,8 @@ Il validatore confronta la direzione del muso e quella iniziale della traccia co
 
 ## Come segue la traccia
 
+Il tempo di corsa disponibile cresce con la lunghezza della traccia, la lunghezza dell'eventuale raccordo e la velocità di crociera configurata. La validazione ammette anche stime superiori a quattro minuti per la traccia o a sei minuti con raccordo.
+
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
 Durante la riproduzione dall'HP il look-ahead nominale è di 2,2 m. Si riduce linearmente da 2,2 m a 30 cm quando l'angolo del bersaglio nominale rispetto al muso passa da 20° a 70°. Se il bersaglio nominale è in curva, il controllore cerca un bersaglio in avanti che mostri già la svolta, mantenendo l'ordine dei campioni. La soglia di errore laterale è di 3 m sulla traccia e 1 m sul raccordo. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
