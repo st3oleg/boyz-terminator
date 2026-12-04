@@ -61,7 +61,8 @@ imu = WitMotionReader()
 motors = None
 video_processes = {}
 usb_camera_devices = []
-csi_camera = CSICamera()
+CSI_CAMERA_ENABLED = os.environ.get("CSI_CAMERA_ENABLED", "0").strip() == "1"
+csi_camera = CSICamera() if CSI_CAMERA_ENABLED else None
 
 BASE_TAILSCALE_HOST = os.environ.get("BASE_TAILSCALE_HOST", "").strip()
 BASE_RTCM_PORT = int(os.environ.get("BASE_RTCM_PORT", "5000"))
@@ -249,6 +250,8 @@ def rileva_webcam_usb():
 
 
 async def handle_csi_snapshot(request):
+    if csi_camera is None:
+        return web.Response(text="Camera CSI disattivata", status=503)
     _, frame = csi_camera.latest()
     if frame is None:
         return web.Response(text="Camera CSI non disponibile", status=503)
@@ -256,6 +259,8 @@ async def handle_csi_snapshot(request):
 
 
 async def handle_camera_view(request):
+    if request.path == "/camera/csi" and csi_camera is None:
+        return web.Response(text="Camera CSI disattivata", status=503)
     file_path = os.path.join(STATIC_DIR, "camera_view.html")
     if os.path.exists(file_path):
         return web.FileResponse(file_path)
@@ -267,6 +272,8 @@ async def handle_camera_ping(request):
 
 
 async def handle_csi_stream(request):
+    if csi_camera is None:
+        return web.Response(text="Camera CSI disattivata", status=503)
     if csi_camera.latest()[1] is None:
         return web.Response(text="Camera CSI non disponibile", status=503)
     response = web.StreamResponse(
@@ -649,6 +656,7 @@ async def handle_runtime_config(request):
     hub_url = os.environ.get("ROVER_MAP_HUB_URL", "").strip() or os.environ.get("ROVER_HUB_URL", "").strip()
     if hub_url:
         config += "\nwindow.TERMINATOR_CONFIG.hubMapUrl = " + json.dumps(hub_url) + ";"
+    config += "\nwindow.TERMINATOR_CONFIG.csiEnabled = " + json.dumps(CSI_CAMERA_ENABLED) + ";"
     return web.Response(text=config, content_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
@@ -699,6 +707,7 @@ async def ws_handler(request):
                     break
 
     try:
+        await ws.send_json({"type": "camera_config", "csi_enabled": CSI_CAMERA_ENABLED})
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 received_at_ns = time.perf_counter_ns()
@@ -1299,7 +1308,10 @@ async def on_startup(app):
         print(f"[WARN] Impossibile avviare ustreamer: {e}")
         video_processes = {}
 
-    csi_camera.start()
+    if csi_camera is not None:
+        csi_camera.start()
+    else:
+        print("[INFO] Camera CSI disattivata (CSI_CAMERA_ENABLED=0).")
 
     # 2. Inizializzazione Driver Motori MDDS30
     try:
@@ -1365,7 +1377,8 @@ async def on_cleanup(app):
             process.kill()
     video_processes = {}
 
-    await asyncio.to_thread(csi_camera.stop)
+    if csi_camera is not None:
+        await asyncio.to_thread(csi_camera.stop)
 
     gps.stop()
     await app["base_http_session"].close()
@@ -1422,7 +1435,8 @@ if __name__ == '__main__':
     print("   Autopilota:         http://100.73.187.83:8080/autopilota.html")
     print("   Video + Ping USB 1: http://100.73.187.83:8080/camera/usb1")
     print("   Video + Ping USB 2: http://100.73.187.83:8080/camera/usb2")
-    print("   Video + Ping CSI:   http://100.73.187.83:8080/camera/csi")
+    if CSI_CAMERA_ENABLED:
+        print("   Video + Ping CSI:   http://100.73.187.83:8080/camera/csi")
     print("   Watchdog:           1.0s Fail-Safe")
     print("=" * 60 + "\n")
     if os.environ.get("LISTEN_PID") == str(os.getpid()):

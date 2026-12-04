@@ -24,7 +24,6 @@
     <select id="camera-select" aria-label="Scegli camera">
       <option value="usb1">USB 1</option>
       <option value="usb2">USB 2</option>
-      <option value="csi">CSI</option>
     </select>
     <a href="/autopilota.html">Autopilota</a>
   </header>
@@ -34,6 +33,7 @@
     <div id="video-status" role="status">Connessione video…</div>
   </main>
   <small>RTT browser ↔ server: misura la risposta HTTP del robot, non il ritardo dei fotogrammi.</small>
+  <script src="/runtime-config.js"></script>
   <script>
     const cameras = {
       usb1: { name: 'EMEET USB 1', stream: `http://${location.hostname}:8081/stream` },
@@ -47,6 +47,9 @@
     const ping = document.getElementById('ping');
     document.getElementById('title').textContent = `Terminator — ${camera.name}`;
     const cameraSelect = document.getElementById('camera-select');
+    if (window.TERMINATOR_CONFIG?.csiEnabled === true) {
+      cameraSelect.add(new Option('CSI', 'csi'));
+    }
     cameraSelect.value = key;
     cameraSelect.onchange = () => { location.href = `/camera/${cameraSelect.value}`; };
 

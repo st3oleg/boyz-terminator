@@ -4,19 +4,35 @@ Stato del codice e osservazioni discusse il 23 novembre 2026. Le misure riportat
 
 ## Camere e indirizzi
 
-`telemetry_server.py` avvia due EMEET USB con `ustreamer` e la camera CSI con `rpicam-vid` (oppure `libcamera-vid`). Il codice non importa una nuova libreria Python per elaborare i fotogrammi: la CSI è letta come MJPEG dal processo `rpicam-vid`, mentre i preset EMEET sono applicati tramite `v4l2-ctl`. `tests/test_camera.py` è una prova separata che usa la porta `8081`: non avviarla insieme al server di telemetria.
+`telemetry_server.py` avvia le due EMEET USB con `ustreamer`. La CSI è disattivata per impostazione predefinita. Quando la abiliti, il server la avvia con `rpicam-vid` (oppure `libcamera-vid`). Il codice non importa una nuova libreria Python per elaborare i fotogrammi: la CSI è letta come MJPEG dal processo `rpicam-vid`, mentre i preset EMEET sono applicati tramite `v4l2-ctl`. `tests/test_camera.py` è una prova separata che usa la porta `8081`: non avviarla insieme al server di telemetria.
 
 | Camera | Video con RTT HTTP visibile | MJPEG senza interfaccia |
 |---|---|---|
 | EMEET USB 1 | `http://<IP_DEL_RASPBERRY>:8080/camera/usb1` | `http://<IP_DEL_RASPBERRY>:8081/stream` |
 | EMEET USB 2 | `http://<IP_DEL_RASPBERRY>:8080/camera/usb2` | `http://<IP_DEL_RASPBERRY>:8082/stream` |
-| CSI | `http://<IP_DEL_RASPBERRY>:8080/camera/csi` | `http://<IP_DEL_RASPBERRY>:8080/camera/csi/stream` |
+| CSI (se abilitata) | `http://<IP_DEL_RASPBERRY>:8080/camera/csi` | `http://<IP_DEL_RASPBERRY>:8080/camera/csi/stream` |
 
-Il banner nel terminale mostra solo Mappa, Autopilota e le tre pagine **Video + Ping**. Gli URL MJPEG restano disponibili per i client che richiedono il video grezzo. Le pagine video hanno un selettore per le tre camere e un link ad Autopilota.
+Il banner nel terminale mostra Mappa, Autopilota e le pagine **Video + Ping** delle camere abilitate. Gli URL MJPEG restano disponibili per i client che richiedono il video grezzo. Le pagine video hanno un selettore per le camere abilitate e un link ad Autopilota.
 
-La CSI può impiegare circa un minuto a mostrare il primo frame: è quanto osservato sul rover. Non dedurre un guasto dal solo messaggio iniziale «Connessione video in corso». Se non parte, controlla il terminale del server e prova la camera separatamente dopo aver arrestato `telemetry_server.py`. La cattura CSI corrente è a 960×540, 10 fps; le due USB sono configurate a 640×480, 15 fps. In Autopilota le miniature delle camere non selezionate si aggiornano ogni 5 secondi. I precedenti pulsanti FPS nella pagina cambiavano soltanto l'indicatore grafico e sono stati rimossi.
+La CSI può impiegare circa un minuto a mostrare il primo frame: è quanto osservato sul rover. Non dedurre un guasto dal solo messaggio iniziale «Connessione video in corso». Se non parte, controlla il terminale del server e prova la camera separatamente dopo aver arrestato `telemetry_server.py`. La cattura CSI corrente è a 960×540, 10 fps; le due USB sono configurate a 640×480, 15 fps. In Autopilota ogni miniatura richiede al massimo uno snapshot al secondo quando la scheda è visibile e il Rover è connesso. Se la foto precedente è ancora in arrivo, salta l'aggiornamento. Solo la camera selezionata usa il flusso continuo. I precedenti pulsanti FPS nella pagina cambiavano soltanto l'indicatore grafico e sono stati rimossi.
 
 Le USB vengono rilevate prima tramite i link `/dev/v4l/by-id/*index0*`, poi tramite `/dev/v4l/by-path` e sysfs. Il numero `/dev/videoN` può cambiare quando si collegano periferiche: per verificare quale EMEET occupa `8081` o `8082`, leggere le righe `[INFO] Camera USB` all'avvio. L'ordine fisico stabile delle due webcam identiche non è stato verificato sul rover in tutte le combinazioni di collegamento.
+
+## Riattivazione della CSI
+
+Sul Raspberry del Rover apri il file di configurazione del servizio.
+
+```bash
+nano /home/terminator/.config/terminator/rover-01.env
+```
+
+Aggiungi o aggiorna la riga `CSI_CAMERA_ENABLED=1`, salva e riavvia il servizio.
+
+```bash
+sudo systemctl restart terminator-rover.service
+```
+
+Autopilota sul Rover e sull'HP mostra la CSI dopo la connessione al Rover. Per disattivarla di nuovo, imposta `CSI_CAMERA_ENABLED=0` e ripeti il riavvio.
 
 ## Cinque preset EMEET
 

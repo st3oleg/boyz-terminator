@@ -419,6 +419,7 @@
         }
 
         let currentMainCam = "usb1";
+        let csiEnabled = false;
         let currentCameraPreset = localStorage.getItem('terminator-camera-preset') || 'balanced';
         if (!CAMERA_PRESET_KEYS.includes(currentCameraPreset)) currentCameraPreset = 'balanced';
         let ws = null;
@@ -496,6 +497,7 @@
 
         // --- AVVIO STREAMING VIDEO ---
         function initVideoStream() {
+            if (currentMainCam === "csi" && !csiEnabled) return;
             if (config.sharedMap && !config.roverHttpsOrigin) return;
             const fpvVideo = document.getElementById('fpv-video');
             const placeholder = document.getElementById('video-placeholder');
@@ -585,6 +587,7 @@
             const dot = document.getElementById('conn-dot');
             const statusTxt = document.getElementById('conn-status');
 
+            csiEnabled = false;
             ws = new WebSocket(wsUrl);
 
             ws.onopen = () => {
@@ -603,7 +606,16 @@
             ws.onmessage = (event) => {
                 try {
                     const data = JSON.parse(event.data);
-                    if (data.type === "camera_image_preset_result") {
+                    if (data.type === "camera_config") {
+                        csiEnabled = data.csi_enabled === true;
+                        if (currentMainCam === "csi" && !csiEnabled) {
+                            switchCamera("usb1");
+                        } else if (csiEnabled) {
+                            if (currentMainCam === "csi") initVideoStream();
+                            renderCamsSidebar();
+                        }
+                    }
+                    else if (data.type === "camera_image_preset_result") {
                         const status = document.getElementById('camera-preset-status');
                         status.innerText = data.detail || (data.ok ? 'Preset applicato' : 'Preset non applicato');
                         status.className = `text-[8px] mt-1 text-right ${data.ok ? 'text-emerald-400' : 'text-rose-400'}`;
@@ -1014,17 +1026,18 @@
 
         function renderCamsSidebar() {
             const sidebar = document.getElementById('cams-sidebar');
+            sidebar.querySelectorAll('img').forEach(image => image.removeAttribute('src'));
             sidebar.innerHTML = "";
             document.getElementById('cam-active-name').innerText = CAMS[currentMainCam].nome;
 
             Object.keys(CAMS).forEach(key => {
-                if (key !== currentMainCam) {
+                if (key !== currentMainCam && (key !== "csi" || csiEnabled)) {
                     const card = document.createElement('div');
                     card.className = "hud-glass p-1 rounded-xl cursor-pointer hover:border-sky-400 transition-all shadow-lg flex flex-col gap-1";
                     card.onclick = () => switchCamera(key);
                     card.innerHTML = `
                         <div class="w-full h-20 bg-black rounded-lg overflow-hidden relative">
-                            <img id="thumb-${key}" src="${cameraUrl(key, 'snapshot')}" class="w-full h-full object-cover" alt="${CAMS[key].nome}">
+                            <img id="thumb-${key}" class="w-full h-full object-cover" alt="${CAMS[key].nome}">
                             <div class="absolute inset-0 bg-sky-600/30 opacity-0 hover:opacity-100 flex items-center justify-center font-bold text-[9px] text-white">PRIMO PIANO ↗</div>
                         </div>
                         <span class="text-[9px] font-bold text-slate-300 px-1 truncate">${CAMS[key].nome}</span>
@@ -1035,6 +1048,7 @@
         }
 
         async function switchCamera(camKey) {
+            if (camKey === "csi" && !csiEnabled) return;
             currentMainCam = camKey;
             document.getElementById('fpv-video').classList.add('hidden');
             document.getElementById('video-placeholder').classList.remove('hidden');
@@ -1045,12 +1059,14 @@
         setInterval(() => {
             if (document.hidden || !ws || ws.readyState !== WebSocket.OPEN) return;
             Object.keys(CAMS).forEach(key => {
-                if (key !== currentMainCam) {
-                    const el = document.getElementById(`thumb-${key}`);
-                    if (el) el.src = `${cameraUrl(key, 'snapshot')}?t=${Date.now()}`;
+                if (key === currentMainCam || (key === "csi" && !csiEnabled)) return;
+                const thumbnail = document.getElementById(`thumb-${key}`);
+                // Keep a slow snapshot request until it finishes instead of replacing it.
+                if (thumbnail && (!thumbnail.hasAttribute('src') || thumbnail.complete)) {
+                    thumbnail.src = `${cameraUrl(key, 'snapshot')}?t=${Date.now()}`;
                 }
             });
-        }, 5000);
+        }, 1000);
 
         // --- MINIMAPPA TATTICA ---
         function initTacticalMap() {
