@@ -241,6 +241,13 @@ class RouteReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(RouteStop, "geofence"):
             nearby_entry(ordered, (12, 1), 0, lambda p: 1 if 0.4 < p[1] < 0.6 else 10, 2, 5)
 
+    def test_nearby_entry_reports_distance_separately_and_checks_the_full_connector(self):
+        ordered = OrderedRoute([(0, 0), (12, 0), (24, 0)])
+        with self.assertRaisesRegex(RouteStop, "entro 20 m"):
+            nearby_entry(ordered, (0, 21), -45, lambda _: 10, 2, 20)
+        with self.assertRaisesRegex(RouteStop, "geofence"):
+            nearby_entry(ordered, (0, 12), -45, lambda p: 1 if 5 < p[1] < 7 else 10, 2, 20)
+
 
 class ActuationTests(unittest.TestCase):
     def setUp(self):

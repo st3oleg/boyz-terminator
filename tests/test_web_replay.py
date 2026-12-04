@@ -218,6 +218,36 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             self.replay.stop("Fine test")
             await self.session.task
 
+    async def test_join_nearby_validates_a_connector_over_ten_metres_without_driving(self):
+        points = self.session.replay_input["mission"]["points"]
+        points.extend(
+            {"lat": self.latitude, "lon": self.longitude_at(distance), "rtk_status": "FIX"}
+            for distance in range(13, 31)
+        )
+        self.lateral = 12.0
+        gps, _, rtcm, now = self.snapshot()
+        gps["lon"] = self.longitude_at(7.0)
+        self.replay.use_compass = True
+        self.replay.snapshot = lambda: (
+            gps, {"source": "WT9011DCL", "heading_deg": 135, "last_update": now}, rtcm, now,
+        )
+        self.replay.drive = lambda *_: self.fail("La validazione non deve comandare i motori")
+        self.session.reference = (-45, {**gps, "fix_timestamp": now - 0.1})
+
+        await self.replay.prepare(self.session, self.session.replay_input, join_nearby=True)
+        try:
+            ready = await self.session.socket.until("ready")
+            validation = ready["validation"]
+            self.assertTrue(ready["checks"]["alignment"]["ok"])
+            self.assertGreater(validation["join_progress_m"], 7.0)
+            start, end = validation["approach"]
+            self.assertEqual(start, [gps["lat"], gps["lon"]])
+            self.assertEqual(validation["entry_radius_m"], 0.5)
+            self.assertAlmostEqual(end[0], self.latitude)
+        finally:
+            self.replay.stop("Fine test")
+            await self.session.task
+
     def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
         snapshot = self.snapshot()
         follower = build_follower(self.session.replay_input, (0, snapshot[0]), self.replay.profile_path,

@@ -42,6 +42,7 @@ GNSS_HEADING_MIN_DISPLACEMENT_M = 0.10
 RESUME_MIN_DISTANCE_M = 1.0
 RESUME_MAX_ADVANCE_M = 3.2
 RESUME_JOIN_RADIUS_M = 0.5
+NEARBY_JOIN_SEARCH_RADIUS_M = 20.0
 
 
 class RouteStop(Exception):
@@ -198,6 +199,8 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, allow_piv
         arrival = math.degrees(math.atan2(ahead[1] - goal[1], ahead[0] - goal[0]))
         error = abs(angle_delta(heading - arrival))
         candidates.append((round(distance, 2), error, progress, distance, goal, arrival))
+    if not candidates:
+        raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
     for _, error, progress, distance, goal, arrival in sorted(candidates):
         if distance <= RESUME_JOIN_RADIUS_M:
             if allow_pivot or error <= STRAIGHT_ALIGNMENT_DEG:
@@ -350,7 +353,7 @@ class RoverFollower:
             if self.join_nearby:
                 self.join_progress_m, connector = nearby_entry(
                     self.ordered, pose, actual_heading, self.mission_route.boundary_clearance,
-                    self.clearance, self.entry_radius, allow_pivot=can_align_in_place,
+                    self.clearance, NEARBY_JOIN_SEARCH_RADIUS_M, allow_pivot=can_align_in_place,
                     fixed_progress=self.join_progress_m,
                 )
                 self.ordered.progress = self.join_progress_m

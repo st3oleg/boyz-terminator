@@ -59,10 +59,10 @@ Il validatore confronta la direzione del muso e quella iniziale della traccia co
 
 **Riprendi traccia** continua da un avanzamento già salvato e verifica che la nuova posa sia compatibile con quel punto. Usa **Aggancia da qui** per scegliere un nuovo ingresso a metà traccia dopo un riposizionamento. Serve il software aggiornato sia sul Rover sia sull'HP.
 
-1. Porta il Rover a mano vicino al ramo desiderato e orientalo nel verso della missione. Esegui una nuova **Misura riferimento GNSS** vicino alla posizione di ingresso. Attendi che il Rover risulti fermo e che la misura sia confermata.
-2. Seleziona missione e perimetro e premi **Aggancia da qui**. Il Rover cerca entro **5 m** un punto vicino compatibile con senso di marcia e margine dal geofence. Se sei già entro **0,50 m** da un punto valido inizia da quel punto. Altrimenti verifica un raccordo rettilineo in avanti.
+1. Porta il Rover a mano in una posizione da cui possa raggiungere il ramo desiderato in avanti. Esegui una nuova **Misura riferimento GNSS** nella zona da cui vuoi partire. Attendi che il Rover risulti fermo e che la misura sia confermata.
+2. Seleziona missione e perimetro e premi **Aggancia da qui**. Il Rover cerca entro **20 m** dalla posa attuale un punto compatibile con senso di marcia e margine dal geofence. Se sei già entro **0,50 m** da un punto valido inizia da quel punto. Altrimenti verifica un raccordo rettilineo in avanti.
 3. Controlla il metro di aggancio mostrato nella plancia e l'eventuale raccordo sulla mappa. Premi **Avvia riproduzione** per percorrere solo la parte della traccia successiva all'aggancio. La validazione lascia i motori a zero.
-4. Se l'aggancio è rifiutato, avvicina o riallinea il Rover al ramo desiderato, poi ripeti la misura GNSS e la validazione.
+4. Se non ci sono punti utili entro 20 m, avvicina il Rover al ramo desiderato. Se il raccordo è incompatibile con direzione o geofence, cambia posizione o allineamento. Ripeti la misura GNSS e la validazione.
 
 A un incrocio più rami possono essere vicini. Controlla sulla mappa quale tratto è stato scelto prima di avviare.
 
@@ -114,13 +114,13 @@ Sul Raspberry, a Rover fermo, scarica gli aggiornamenti di `main` già pubblicat
 cd /home/terminator/Documents &&
 git pull --ff-only origin main &&
 git log -1 --oneline &&
-python3 -B -c 'from modules.follow_route import GNSS_HEADING_MIN_DISPLACEMENT_M; from modules.web_replay import PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S; print(PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S, GNSS_HEADING_MIN_DISPLACEMENT_M)' &&
+python3 -B -c 'from modules.follow_route import GNSS_HEADING_MIN_DISPLACEMENT_M, NEARBY_JOIN_SEARCH_RADIUS_M; from modules.web_replay import PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S; print(PROTOCOL, WEB_ENTRY_RADIUS_M, WEB_REPLAY_HOLD_TIMEOUT_S, GNSS_HEADING_MIN_DISPLACEMENT_M, NEARBY_JOIN_SEARCH_RADIUS_M)' &&
 sudo systemctl start terminator-rover.socket &&
 sudo systemctl restart terminator-rover.service &&
 curl -fsS --max-time 10 http://127.0.0.1:8080/healthz
 ```
 
-Il controllo del modulo stampa `terminator-replay-v3 5.0 2.0 0.1` con i valori di questa versione. Se compare `ModuleNotFoundError`, verifica che `git remote -v` mostri il repository Rover e che il checkout contenga `modules/web_replay.py`. La risposta `{"status": "ready"}` conferma che il servizio risponde. Aggiorna anche il checkout HP e ricostruisci l'Hub.
+Il controllo del modulo stampa `terminator-replay-v3 5.0 2.0 0.1 20.0` con i valori di questa versione. Se compare `ModuleNotFoundError`, verifica che `git remote -v` mostri il repository Rover e che il checkout contenga `modules/web_replay.py`. La risposta `{"status": "ready"}` conferma che il servizio risponde. Aggiorna anche il checkout HP e ricostruisci l'Hub.
 
 ## Storico nelle pagine locali del Rover e del PC
 
