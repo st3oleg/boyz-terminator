@@ -43,6 +43,8 @@ RESUME_MIN_DISTANCE_M = 1.0
 RESUME_MAX_ADVANCE_M = 3.2
 RESUME_JOIN_RADIUS_M = 0.5
 NEARBY_JOIN_SEARCH_RADIUS_M = 20.0
+JOIN_ALIGNMENT_DEG = 20
+JOIN_TURN_MAX_SECONDS = 15
 
 
 class RouteStop(Exception):
@@ -168,7 +170,8 @@ def resume_entry(ordered, progress, pose, heading, clearance, margin):
     raise RouteStop("Nessun raccordo di ripresa valido in avanti. Riposiziona il Rover")
 
 
-def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, allow_pivot=False, fixed_progress=None):
+def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, allow_pivot=False,
+                 fixed_progress=None, join_turn_drift=None):
     """Choose or revalidate a nearby position with a safe forward connector."""
     offsets = {fixed_progress} if fixed_progress is not None else set()
     if fixed_progress is None:
@@ -198,20 +201,25 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, allow_piv
             continue
         arrival = math.degrees(math.atan2(ahead[1] - goal[1], ahead[0] - goal[0]))
         error = abs(angle_delta(heading - arrival))
-        candidates.append((round(distance, 2), error, progress, distance, goal, arrival))
+        candidates.append((distance, error, progress, goal, arrival))
     if not candidates:
         raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
-    for _, error, progress, distance, goal, arrival in sorted(candidates):
-        if distance <= RESUME_JOIN_RADIUS_M:
-            if allow_pivot or error <= STRAIGHT_ALIGNMENT_DEG:
-                return progress, None
+    for distance, error, progress, goal, arrival in sorted(candidates):
+        at_join = distance <= RESUME_JOIN_RADIUS_M
+        if at_join and join_turn_drift is None and not allow_pivot and error > STRAIGHT_ALIGNMENT_DEG:
             continue
         try:
-            connector = straight_approach(
-                pose, goal, None if allow_pivot else heading, arrival, clearance, margin,
+            connector = None if at_join else straight_approach(
+                pose, goal, None if allow_pivot else heading, arrival if join_turn_drift is None else None,
+                clearance, margin,
             )
         except RouteStop:
             continue
+        if join_turn_drift is not None:
+            incoming = heading if at_join else math.degrees(math.atan2(goal[1] - pose[1], goal[0] - pose[0]))
+            if (abs(angle_delta(arrival - incoming)) > JOIN_ALIGNMENT_DEG
+                    and clearance(goal) < margin + join_turn_drift + RESUME_JOIN_RADIUS_M):
+                continue
         return progress, connector
     raise RouteStop("Nessun aggancio vicino compatibile con direzione e geofence. Riallinea o avvicina il Rover")
 
@@ -234,6 +242,7 @@ class RoverFollower:
         self.resume_from_m = resume_from_m
         self.join_nearby = join_nearby
         self.join_progress_m = None
+        self.join_arrival_heading = None
         self.approach_goal = (RESUME_JOIN_RADIUS_M if join_nearby or resume_from_m is not None
                               else self.entry_radius)
         self.loop = allow_loop and math.dist(route.path[0], route.path[-1]) < 2.0
@@ -355,8 +364,14 @@ class RoverFollower:
                     self.ordered, pose, actual_heading, self.mission_route.boundary_clearance,
                     self.clearance, NEARBY_JOIN_SEARCH_RADIUS_M, allow_pivot=can_align_in_place,
                     fixed_progress=self.join_progress_m,
+                    join_turn_drift=self.join_turn_drift if self.use_compass else None,
                 )
                 self.ordered.progress = self.join_progress_m
+                if self.use_compass:
+                    goal = self.ordered.point_at(self.join_progress_m)
+                    ahead = self.ordered.point_at(self.join_progress_m + RESUME_JOIN_RADIUS_M)
+                    self.join_arrival_heading = math.degrees(math.atan2(ahead[1] - goal[1], ahead[0] - goal[0]))
+                    self.run_seconds += JOIN_TURN_MAX_SECONDS
                 if connector is not None:
                     self._set_approach(*connector)
             elif self.resume_from_m is not None:
@@ -398,6 +413,11 @@ class RoverFollower:
         self.route.length_m = length
         self.approaching = True
 
+    @property
+    def join_turn_drift(self):
+        # The chassis centre sweeps at most one track width around the stopped wheel.
+        return self.motors.track_width_m + PIVOT_MAX_DRIFT_M
+
     def _compass_yaw(self, imu, now):
         heading = compass_heading(imu, now)
         if heading is None:
@@ -411,6 +431,14 @@ class RoverFollower:
         cross_limit = 0.8
         if self.adaptive:
             cross_limit = WEB_APPROACH_ERROR_M if self.approaching else WEB_TRACK_ERROR_M
+        pivot_target = self.pivot_target
+        join_turn = (not self.approaching and self.join_arrival_heading is not None
+                     and (self.pivot_start is not None or abs(angle_delta(
+                         self.join_arrival_heading - self.gnss_heading_deg)) > JOIN_ALIGNMENT_DEG))
+        if join_turn:
+            pose = self._position(gps)
+            tangent = math.radians(self.join_arrival_heading)
+            pivot_target = pose[0] + math.cos(tangent), pose[1] + math.sin(tangent)
         result = self.route.guidance(
             lat=gps["lat"], lon=gps["lon"], rtk_status=gps["rtk_status"],
             fix_timestamp=gps["last_update"], now=now,
@@ -421,9 +449,9 @@ class RoverFollower:
             rtcm_age_seconds=rtcm["age_seconds"], rtcm_connected=rtcm["connected"],
             goal_radius_m=self.approach_goal if self.approaching else 0.5,
             entry_extension_m=self.entry_radius if self.straight and not self.approaching else 0,
-            ordered=None if self.approaching else self.ordered,
+            ordered=None if self.approaching else copy(self.ordered) if join_turn else self.ordered,
             adaptive=self.adaptive, cross_limit_m=cross_limit,
-            allow_pivot=self.allow_pivot, pivot_target=self.pivot_target,
+            allow_pivot=self.allow_pivot or join_turn, pivot_target=pivot_target,
             pivot_threshold_deg=STRAIGHT_ALIGNMENT_DEG if self.use_compass else 90,
             initial_window_m=self.entry_radius if (
                 self.use_compass and self.allow_pivot and self.resume_from_m is None and not self.join_nearby
@@ -441,8 +469,11 @@ class RoverFollower:
         if result["boundary_clearance_m"] < self.clearance:
             raise RouteStop("Margine di arresto dal geofence insufficiente")
         if result.get("pivot_required") and self.pivot_start is None:
-            if self.route.boundary_clearance(self._position(gps)) < self.clearance + PIVOT_MAX_DRIFT_M:
-                raise RouteStop("Margine dal geofence insufficiente per ruotare sul posto")
+            turn_drift = self.join_turn_drift if join_turn else PIVOT_MAX_DRIFT_M
+            if self.route.boundary_clearance(self._position(gps)) < self.clearance + turn_drift:
+                raise RouteStop("Margine dal geofence insufficiente per la rotazione")
+        if join_turn:
+            result["join_turn"] = True
         return result
 
     def step(self, gps, imu, rtcm, now, tick, elapsed):
@@ -503,7 +534,11 @@ class RoverFollower:
         bearing_error = result.get("target_heading_error_deg", 0)
         if turning_in_place:
             yaw = self.heading_deg(imu)
+            if result.get("join_turn"):
+                bearing_error = angle_delta(self.join_arrival_heading - yaw)
             return self._pivot_step(result, bearing_error, pose, yaw, tick, elapsed)
+        if not self.approaching:
+            self.join_arrival_heading = None
         if self.progress_pose is None or math.dist(pose, self.progress_pose) >= 0.2:
             self.progress_pose, self.progress_at = pose, tick
         stalled_for = tick - self.progress_at
@@ -609,19 +644,24 @@ class RoverFollower:
 
     def _pivot_step(self, result, error, pose, yaw, tick, elapsed):
         result["phase"] = "rotazione"
+        join_turn = result.get("join_turn", False)
         if self.pivot_start is None:
             # Keep the same target and turn direction across the wrap at 180 degrees.
-            self.pivot_target = (result["target"]["x_east_m"], result["target"]["y_north_m"])
+            if not join_turn:
+                self.pivot_target = (result["target"]["x_east_m"], result["target"]["y_north_m"])
             self.pivot_start = (pose, tick, error > 0)
             self.pivot_yaw = (yaw, tick)
             self.previous = (0, 0)
             return self.previous, result
         start_pose, started, left_turn = self.pivot_start
-        if math.dist(pose, start_pose) > PIVOT_MAX_DRIFT_M or tick - started > 15:
-            raise RouteStop("Rotazione sul posto oltre i limiti di spostamento o durata")
-        if abs(error) <= 20:
+        drift_limit = self.join_turn_drift if join_turn else PIVOT_MAX_DRIFT_M
+        if math.dist(pose, start_pose) > drift_limit or tick - started > JOIN_TURN_MAX_SECONDS:
+            raise RouteStop("Rotazione oltre i limiti di spostamento o durata")
+        if abs(error) <= JOIN_ALIGNMENT_DEG:
             self.pivot_start = None
             self.pivot_target = None
+            if join_turn:
+                self.join_arrival_heading = None
             self.progress_pose, self.progress_at = pose, tick
             self.previous = (0, 0)
             return self.previous, result
@@ -633,7 +673,17 @@ class RoverFollower:
             self.pivot_yaw = (yaw, tick)
         elif tick - last_turn > 4:
             raise RouteStop("Nessuna rotazione IMU nonostante il comando")
-        self.previous = self.motors.pivot(left_turn, elapsed, self.previous)
+        if join_turn:
+            if (error > 0) != left_turn:
+                raise RouteStop("Rotazione di aggancio oltre la tangente")
+            self.previous = self.motors.commands(
+                speed_mps=min(0.05, self.cruise, self.max_speed),
+                curvature_1pm=math.copysign(math.nextafter(2.0 / self.motors.track_width_m, 0.0), error),
+                elapsed_s=elapsed, previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],
+                fit_curve=True,
+            )
+        else:
+            self.previous = self.motors.pivot(left_turn, elapsed, self.previous)
         return self.previous, result
 
 

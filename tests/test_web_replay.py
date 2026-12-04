@@ -218,7 +218,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             self.replay.stop("Fine test")
             await self.session.task
 
-    async def test_join_nearby_validates_a_connector_over_ten_metres_without_driving(self):
+    async def test_stationary_compass_accepts_a_perpendicular_connector_over_ten_metres_without_driving(self):
         points = self.session.replay_input["mission"]["points"]
         points.extend(
             {"lat": self.latitude, "lon": self.longitude_at(distance), "rtk_status": "FIX"}
@@ -229,17 +229,21 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         gps["lon"] = self.longitude_at(7.0)
         self.replay.use_compass = True
         self.replay.snapshot = lambda: (
-            gps, {"source": "WT9011DCL", "heading_deg": 135, "last_update": now}, rtcm, now,
+            gps, {"source": "WT9011DCL", "heading_deg": 180, "last_update": now}, rtcm, now,
         )
         self.replay.drive = lambda *_: self.fail("La validazione non deve comandare i motori")
-        self.session.reference = (-45, {**gps, "fix_timestamp": now - 0.1})
+        self.session.reference = None
 
-        await self.replay.prepare(self.session, self.session.replay_input, join_nearby=True)
+        with patch.object(self.replay, "confirm_resume_stationary", return_value=gps) as confirm:
+            await self.replay.prepare(self.session, self.session.replay_input, join_nearby=True,
+                                      stationary_compass=True)
+        confirm.assert_awaited_once_with(self.session)
         try:
             ready = await self.session.socket.until("ready")
             validation = ready["validation"]
             self.assertTrue(ready["checks"]["alignment"]["ok"])
-            self.assertGreater(validation["join_progress_m"], 7.0)
+            self.assertEqual(ready["checks"]["orientation"]["detail"], "Bussola WT9011DCL verificata")
+            self.assertAlmostEqual(validation["join_progress_m"], 7.0, places=2)
             start, end = validation["approach"]
             self.assertEqual(start, [gps["lat"], gps["lon"]])
             self.assertEqual(validation["entry_radius_m"], 0.5)
@@ -247,6 +251,45 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         finally:
             self.replay.stop("Fine test")
             await self.session.task
+
+    async def test_stationary_compass_requires_a_fresh_calibrated_heading(self):
+        gps, _, _, _ = self.snapshot()
+        self.replay.use_compass = True
+        with patch.object(self.replay, "confirm_resume_stationary", return_value=gps):
+            with self.assertRaisesRegex(RouteStop, "Bussola WT9011DCL assente"):
+                await self.replay.prepare(self.session, self.session.replay_input, join_nearby=True,
+                                          stationary_compass=True)
+        self.assertFalse(self.session.checks["orientation"]["ok"])
+        self.assertIsNone(self.replay.owner)
+
+    def test_perpendicular_join_turns_left_or_right_with_one_motor(self):
+        self.replay.use_compass = True
+        for side, departure, stopped_motor in [(1, 180, 0), (-1, 0, 1)]:
+            with self.subTest(departure=departure):
+                self.lateral = side * 2.0
+                gps, _, rtcm, now = self.snapshot()
+                gps["lon"] = self.longitude_at(7.0)
+                reference = (90 - departure, {**gps, "fix_timestamp": gps["last_update"]})
+                follower = build_follower(self.session.replay_input, reference, self.replay.profile_path,
+                                          self.replay.fence_path, use_compass=True, join_nearby=True)
+                def sample(heading, time):
+                    return {"source": "WT9011DCL", "heading_deg": heading, "last_update": time}
+                follower.align(gps, sample(departure, now), rtcm, now)
+                self.assertTrue(follower.approaching)
+                near = {**gps, "lat": self.latitude + math.degrees(side * 0.20 / EARTH_RADIUS_M),
+                        "last_update": now + 0.2}
+                cmd, plan = follower.step(near, sample(departure, now + 0.2), rtcm, now + 0.2, 1.0, 0.2)
+                self.assertTrue(plan["join_turn"])
+                self.assertEqual(cmd, (0, 0))
+                cmd, plan = follower.step(near, sample(departure, now + 0.4), rtcm, now + 0.4, 1.2, 0.2)
+                self.assertEqual(plan["phase"], "rotazione")
+                self.assertEqual(cmd[stopped_motor], 0)
+                self.assertGreater(cmd[1 - stopped_motor], 0)
+                cmd, _ = follower.step(near, sample(90, now + 0.6), rtcm, now + 0.6, 1.4, 0.2)
+                self.assertEqual(cmd, (0, 0))
+                cmd, plan = follower.step(near, sample(90, now + 0.8), rtcm, now + 0.8, 1.6, 0.2)
+                self.assertEqual(plan["phase"], "traccia")
+                self.assertTrue(all(pct > 0 for pct in cmd))
 
     def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
         snapshot = self.snapshot()

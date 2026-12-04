@@ -249,6 +249,15 @@ class RouteReplayTests(unittest.TestCase):
             nearby_entry(ordered, (0, 12), -45, lambda p: 1 if 5 < p[1] < 7 else 10, 2, 20)
 
 
+    def test_perpendicular_connector_requires_room_for_the_one_wheel_turn(self):
+        ordered = OrderedRoute([(0, 0), (2, 0)])
+        with self.assertRaisesRegex(RouteStop, "geofence"):
+            nearby_entry(ordered, (0, 4), -90, lambda _: 2.8, 2, 20, join_turn_drift=1.03)
+        progress, connector = nearby_entry(ordered, (0, 4), -90, lambda _: 10, 2, 20, join_turn_drift=1.03)
+        self.assertEqual(progress, 0)
+        self.assertEqual(connector[0], 4)
+
+
 class ActuationTests(unittest.TestCase):
     def setUp(self):
         recorded = mission()

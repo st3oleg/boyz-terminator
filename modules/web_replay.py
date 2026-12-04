@@ -416,15 +416,17 @@ class WebReplay:
         else:
             checks["orientation"] = {"ok": True, "detail": f"Direzione GNSS confermata · età {age:.1f} s"}
         if errors:
-            raise RouteStop(". ".join(errors) + ". Ripeti la misura.")
+            raise RouteStop(". ".join(errors) + ". Valida di nuovo la posa.")
+        if self.use_compass:
+            with check(checks, "orientation", "Bussola WT9011DCL verificata"):
+                if compass_heading(imu, now) is None:
+                    raise RouteStop("Bussola WT9011DCL assente, scaduta o da calibrare")
         with check(checks, "alignment", "Raccordo o ingresso in traccia verificato"):
             try:
                 guidance = follower.align(gps, imu, rtcm, now)
             except RouteStop as exc:
                 checks.update(exc.checks or {})
                 raise
-        if self.use_compass:
-            checks["orientation"] = {"ok": True, "detail": "Bussola WT9011DCL verificata"}
         return guidance, gps, CALIBRATION_SECONDS - age
 
     async def confirm_stopped_pose(self, heading, moving, socket):
@@ -503,13 +505,14 @@ class WebReplay:
             else:
                 previous = None
             await asyncio.sleep(PERIOD_S)
-        raise RouteStop("Posa di ripresa non confermata: servono due FIX a motori fermi")
+        raise RouteStop("Posa non confermata: servono due FIX a motori fermi")
 
-    async def prepare(self, session, data, *, resume=False, join_nearby=False):
+    async def prepare(self, session, data, *, resume=False, join_nearby=False, stationary_compass=False):
         if self.owns_motors:
             raise RouteStop("È già in corso una riproduzione")
         generation = self.stop_generation
         reference = session.reference
+        stationary_compass = self.use_compass and stationary_compass
         progress = None
         if resume:
             progress = session.resume_progress
@@ -520,18 +523,32 @@ class WebReplay:
             with check(session.checks, "position", "Due nuovi FIX confermati a motori fermi"):
                 stopped = await self.confirm_resume_stationary(session)
             heading, checkpoint = checkpoint_reference
-            if reference is None or checkpoint["fix_timestamp"] > reference[1]["fix_timestamp"]:
+            if stationary_compass or reference is None or checkpoint["fix_timestamp"] > reference[1]["fix_timestamp"]:
                 east, north = latlon_to_local_xy(stopped["lat"], stopped["lon"], checkpoint["lat"], checkpoint["lon"])
                 angle = math.radians(heading)
                 forward = east * math.cos(angle) + north * math.sin(angle)
                 lateral = abs(-east * math.sin(angle) + north * math.cos(angle))
                 if lateral > 0.30 or not -0.2 <= forward <= 2:
-                    detail = f"Posa di ripresa cambiata ({forward:.2f} m avanti, {lateral:.2f} m di lato). Ripeti la misura GNSS."
+                    advice = "Usa Aggancia da qui." if stationary_compass else "Ripeti la misura GNSS."
+                    detail = f"Posa di ripresa cambiata ({forward:.2f} m avanti, {lateral:.2f} m di lato). {advice}"
                     session.checks["orientation"] = {"ok": False, "detail": detail}
                     raise RouteStop(detail)
                 reference = (heading, {
                     "lat": stopped["lat"], "lon": stopped["lon"], "fix_timestamp": stopped["last_update"],
                     "heading_timestamp": checkpoint.get("heading_timestamp", checkpoint["fix_timestamp"]),
+                })
+        elif stationary_compass:
+            with check(session.checks, "position", "Due nuovi FIX confermati a motori fermi"):
+                stopped = await self.confirm_resume_stationary(session)
+        if stationary_compass:
+            with check(session.checks, "orientation", "Bussola WT9011DCL verificata"):
+                _, imu, _, now = self.snapshot()
+                heading = compass_heading(imu, now)
+                if heading is None:
+                    raise RouteStop("Bussola WT9011DCL assente, scaduta o da calibrare")
+                reference = (90 - heading, {
+                    "lat": stopped["lat"], "lon": stopped["lon"], "fix_timestamp": stopped["last_update"],
+                    "heading_timestamp": imu["last_update"],
                 })
         with check(session.checks, "orientation", "Orientamento acquisito a bordo"):
             if reference is None:
@@ -575,7 +592,7 @@ class WebReplay:
         last_snapshot = None
         last_command = (0, 0)
         session.guidance_input = session.guidance_frame = None
-        reason = "Calibrazione scaduta. Ripeti la misura" if validation else "Attesa avvio scaduta"
+        reason = "Validazione scaduta. Verifica di nuovo la posa" if validation else "Attesa avvio scaduta"
         try:
             await session.status("ready", "Pronto. Premi Avvia riproduzione",
                                  checks=session.checks, validation=validation)
@@ -623,7 +640,8 @@ class WebReplay:
                         if view_task is None:
                             view_task = asyncio.create_task(self.publish_guidance(session))
                     if (session.replay_input is not None and follower.ordered is not None
-                            and not (follower.approaching and follower.join_progress_m is not None)):
+                            and not (follower.join_progress_m is not None
+                                     and (follower.approaching or plan.get("join_turn")))):
                         # A new join has no completed section until the connector ends.
                         progress = (follower.resume_from_m or 0.0) if follower.approaching else follower.ordered.progress
                         session.resume_progress = progress
@@ -725,7 +743,7 @@ class WebReplay:
         self.sessions.add(session)
         try:
             await session.status("capabilities", "", manual=self.manual_drive is not None,
-                                 nearby_join=True, resume_key=session.resume_key)
+                                 nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
                     continue
@@ -782,7 +800,8 @@ class WebReplay:
                         session.measurement_task = asyncio.create_task(self.finish_measurement(session))
                     elif action in ("prepare", "resume", "join_nearby"):
                         session.checks = {}
-                        await self.prepare(session, data, resume=action == "resume", join_nearby=action == "join_nearby")
+                        await self.prepare(session, data, resume=action == "resume", join_nearby=action == "join_nearby",
+                                           stationary_compass=data.get("stationary_compass") is True)
                 except (RouteStop, AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as exc:
                     await session.status("blocked", str(exc), checks=session.checks if action in ("prepare", "resume", "join_nearby") else {},
                                          resume_available=session.resume_progress is not None,
