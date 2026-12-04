@@ -60,11 +60,16 @@ python3 -m venv .venv
 Con il solo WitMotion da provare disponibile per la connessione, acquisisci un CSV con un nome univoco:
 
 ```bash
+cd "$HOME/Documents/APP-WT9011DCL-BT50-Linux"
+. .venv/bin/activate
 csv="$HOME/Documents/witmotion-rover-$(date +%Y%m%d-%H%M%S).csv"
-.venv/bin/python -m wt9011.cli stream --seconds 30 --csv "$csv"
-wc -l "$csv"
+./run.sh cli stream --seconds 30 --csv "$csv" &&
+wc -l "$csv" &&
 tail -n 3 "$csv"
+deactivate
 ```
+
+Sul Raspberry del Rover, la prova del 4 dicembre 2026 con `./run.sh cli stream --seconds 10` si è collegata dopo tre disconnessioni iniziali e ha ricevuto i dati per 10 secondi, a circa 10 Hz. Il test con il client indipendente precede la prova del servizio Rover.
 
 Lascia il sensore fermo, inclinalo lentamente e fermalo di nuovo. Il giroscopio deve reagire durante il movimento e tornare vicino a zero da fermo. Roll o pitch deve seguire l'inclinazione. Il collaudo sul rover si conclude quando la connessione, la risposta al movimento e le righe nel CSV sono state verificate sul rover. Questa è la verifica con il client indipendente. Prosegui con la sezione 5 per usare il sensore nel servizio Rover.
 
@@ -96,7 +101,9 @@ cd /home/terminator/Documents
 sudo -u terminator /usr/bin/python3 -m modules.witmotion
 ```
 
-Dopo la connessione, controlla che `last_update` avanzi e che roll, pitch e yaw rispondano ai movimenti del sensore. Spegnilo e verifica che gli angoli diventino indisponibili. Riaccendilo e verifica che arrivino nuovi campioni. Chiudi con **Ctrl+C**.
+All'avvio compare `Test WT9011DCL via BLE` con l'indirizzo del sensore. La diagnostica distingue scansione, connessione, attivazione delle notifiche e attesa dei pacchetti angolari. Il lettore concede fino a 12 s alla scansione e 30 s a ciascun tentativo di connessione. Se un tentativo fallisce, il log mostra la fase e il tipo di errore, poi il lettore riprova dopo un secondo. Il test seriale del WT6061 si avvia con `/usr/bin/python3 -m modules.imu` e mostra `Test WT6061 via seriale`.
+
+Dopo la connessione, controlla che `last_update` avanzi e che roll, pitch e yaw rispondano ai movimenti del sensore. Spegnilo e verifica che gli angoli diventino indisponibili. Riaccendilo e verifica che arrivino nuovi campioni. Chiudi con **Ctrl+C**. Se interrompi il collaudo a questo punto, ripristina il servizio web con `sudo systemctl start terminator-rover.socket terminator-rover.service`.
 
 ## 6. Configurare la prua del Rover
 
