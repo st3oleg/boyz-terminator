@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import tempfile
 from pathlib import Path
 import time
 import unittest
@@ -196,6 +197,27 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.checks["orientation"]["ok"])
         self.assertIsNone(self.replay.owner)
 
+    async def test_join_nearby_validates_the_middle_without_a_saved_checkpoint(self):
+        gps, _, rtcm, now = self.snapshot()
+        gps = {**gps, "lon": self.longitude_at(7.0)}
+        self.replay.use_compass = True
+        self.replay.snapshot = lambda: (
+            gps, {"source": "WT9011DCL", "heading_deg": 90, "last_update": now}, rtcm, now,
+        )
+        self.session.reference = (0, {**gps, "fix_timestamp": now - 0.1})
+        self.session.resume_reference = self.session.resume_progress = None
+        await self.replay.prepare(self.session, self.session.replay_input, join_nearby=True)
+        try:
+            ready = await self.session.socket.until("ready")
+            validation = ready["validation"]
+            self.assertAlmostEqual(validation["join_progress_m"], 7.0, places=2)
+            self.assertIsNone(validation["approach"])
+            self.assertFalse(validation["resumed"])
+            self.assertIsNone(self.session.resume_progress)
+        finally:
+            self.replay.stop("Fine test")
+            await self.session.task
+
     def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
         snapshot = self.snapshot()
         follower = build_follower(self.session.replay_input, (0, snapshot[0]), self.replay.profile_path,
@@ -213,7 +235,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         follower.update_gnss_heading(later, now + 1)
         self.assertAlmostEqual(follower.heading_deg({}), 26.565, places=2)
 
-    def test_compass_updates_guidance_without_new_gnss_fix(self):
+    def test_wt9011dcl_updates_guidance_without_new_gnss_fix(self):
         gps, _, rtcm, now = self.snapshot()
         follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
                                   self.replay.fence_path, resume_from_m=2, use_compass=True)
@@ -225,15 +247,50 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RouteStop, "Bussola WT9011DCL"):
             follower.step(gps, imu, rtcm, now + 0.6, 1.4, 0.4)
 
-    def test_compass_rejects_heading_disagreeing_with_reference(self):
+    def test_wt9011dcl_requires_reverse_calibration_for_turning_at_the_start(self):
         gps, _, rtcm, now = self.snapshot()
         follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
-                                  self.replay.fence_path, resume_from_m=2, use_compass=True)
+                                  self.replay.fence_path, use_compass=True)
         imu = {"source": "WT9011DCL", "heading_deg": 270, "last_update": now}
-        with self.assertRaisesRegex(RouteStop, "oltre 15°"):
+        with self.assertRaisesRegex(RouteStop, "curve motore in retromarcia"):
             follower.align(gps, imu, rtcm, now)
 
-    async def test_compass_loss_neutralizes_motor_commands(self):
+    def test_wt9011dcl_turns_from_180_and_resumes_forward(self):
+        gps, _, rtcm, now = self.snapshot()
+        profile = json.loads(self.replay.profile_path.read_text(encoding="utf-8-sig"))
+        motor = profile["motor_calibration"]
+        # Curves for the simulated driver only.
+        motor.update(left_reverse_curve=motor["left_curve"], right_reverse_curve=motor["right_curve"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profilo.json"
+            path.write_text(json.dumps(profile), encoding="utf-8")
+            follower = build_follower(self.session.replay_input, (0, gps), path, self.replay.fence_path,
+                                      use_compass=True)
+        imu = {"source": "WT9011DCL", "heading_deg": 270, "last_update": now}
+        with patch.object(follower.route, "boundary_clearance", return_value=follower.clearance + 0.1):
+            with self.assertRaisesRegex(RouteStop, "Margine dal geofence"):
+                follower.align(gps, imu, rtcm, now)
+        plan = follower.align(gps, imu, rtcm, now)
+        self.assertTrue(plan["pivot_required"])
+        self.assertGreater(plan["target"]["x_east_m"], follower._position(gps)[0])
+        command, first = follower.step(gps, imu, rtcm, now, 0, 0.2)
+        self.assertEqual(command, (0, 0))
+        left_turn = first["target_heading_error_deg"] > 0
+        heading = 270 - 10 if left_turn else 270 + 10
+        command, turning = follower.step(gps, {**imu, "heading_deg": heading}, rtcm, now + 0.2, 0.2, 0.2)
+        self.assertEqual(turning["phase"], "rotazione")
+        self.assertLess(command[0] * command[1], 0)
+        self.assertEqual(command[0] < 0, left_turn)
+        heading = 270 - 60 if left_turn else (270 + 60) % 360
+        follower.step(gps, {**imu, "heading_deg": heading}, rtcm, now + 0.3, 0.3, 0.1)
+        aligned = {**imu, "heading_deg": 90, "last_update": now + 0.4}
+        command, _ = follower.step(gps, aligned, rtcm, now + 0.4, 0.4, 0.1)
+        self.assertEqual(command, (0, 0))
+        command, plan = follower.step(gps, aligned, rtcm, now + 0.5, 0.5, 0.1)
+        self.assertEqual(plan["phase"], "traccia")
+        self.assertGreater(min(command), 0)
+
+    async def test_wt9011dcl_loss_neutralizes_motor_commands(self):
         stamp = self.now
         gps, _, rtcm, _ = self.snapshot()
         self.replay.use_compass = True
@@ -486,3 +543,25 @@ class StationaryCalibrationTest(unittest.TestCase):
                 replay.confirm_stopped_pose(0, moving, FakeSocket()).send(None)
         self.assertEqual(done.exception.value["fix_timestamp"], 102)
         self.assertGreater(done.exception.value["lon"], moving["lon"])
+
+
+    def test_wt9011dcl_gnss_measurement_rejects_an_opposite_compass(self):
+        tick = 0.0
+        moving = {"lat": 0.0, "lon": 0.0}
+
+        def snapshot():
+            now = 100 + tick
+            return ({"lat": 0.0, "lon": 0.0, "rtk_status": "FIX", "last_update": now},
+                    {"source": "WT9011DCL", "heading_deg": 270, "last_update": now},
+                    {"connected": True, "age_seconds": 0.1}, now)
+
+        async def advance(_):
+            nonlocal tick
+            tick += 1
+
+        replay = WebReplay(snapshot, lambda: (0, 0, True), None, None,
+                           profile_path="unused", fence_path="unused", use_compass=True)
+        with patch("modules.web_replay.asyncio.sleep", advance), patch(
+                "modules.web_replay.time.monotonic", lambda: tick):
+            with self.assertRaisesRegex(RouteStop, "discordano di oltre 15° durante la misura"):
+                replay.confirm_stopped_pose(0, moving, FakeSocket()).send(None)

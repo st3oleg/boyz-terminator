@@ -24,10 +24,10 @@ La **Vista di guida** mostra il Rover, la traccia vicina in azzurro e una frecci
 | Collegamento e presenza | Il WebSocket si chiude, l'invio va in timeout o passano oltre **2 s** dall'invio dell'ultima richiesta con risposta valida. Ogni risposta deve arrivare entro **0,8 s**. |
 | RTK FIX | FIX perso, posizione non valida o dato più vecchio di **1,5 s**. La guida si ferma anche su ora GNSS non valida, timestamp non crescente o differenza oltre **1,5 s** tra l'intervallo tra FIX misurato dal GNSS e quello di ricezione. |
 | Correzioni RTCM | Collegamento disconnesso o correzione mancante o più vecchia di **4 s**. |
-| Bussola WT9011DCL | Campione assente o più vecchio di **0,5 s**. All’avvio serve un riferimento GNSS valido con scarto rispetto alla bussola di al massimo **15°**. In marcia, una direzione GNSS recente a velocità sufficiente può far scattare il controllo di incoerenza. |
+| Bussola WT9011DCL | Campione assente o più vecchio di **0,5 s**. Alla fine della misura in rettilineo il Rover confronta il riferimento GNSS con la bussola, con uno scarto massimo di **15°**. In marcia continua la verifica di coerenza con lo spostamento GNSS. |
 | Geofence | Posa fuori dal geofence, margine dal bordo insufficiente o margine di arresto calcolato insufficiente. Il profilo attuale usa un margine di base di **2 m**. |
 | Errore laterale | Oltre **3 m** dalla traccia o **1 m** dal raccordo. |
-| Ingresso e bersaglio | Il Rover arriva al punto d'ingresso con orientamento incompatibile, oppure manca un bersaglio raggiungibile in avanti. |
+| Ingresso e bersaglio | Il raccordo o il bersaglio non sono compatibili con il percorso e il margine. Se serve una rotazione sul posto, il Rover verifica anche il profilo di retromarcia e lo spazio disponibile. |
 | Velocità GNSS RMC | Una lettura recente supera **2,00 m/s** o riporta una velocità negativa. La trazione inizia a ridursi da **1,00 m/s**. |
 | Velocità tra due FIX | La stima supera **0,50 m/s**. La trazione inizia a ridursi da **0,40 m/s**. La velocità comandata ha un limite separato di **0,50 m/s**. |
 | Trazione senza avanzamento | Il Rover resta fermo dopo i tentativi di aumento del PWM. Il controllo si attiva dopo **6 s** senza il progresso richiesto. |
@@ -54,6 +54,23 @@ Aprire `/automatico.html` sul Raspberry richiede lo stop della riproduzione e il
 Dopo un arresto, **Riprendi traccia** usa l'ultimo avanzamento confermato. Il Rover verifica due nuovi FIX a motori fermi e calcola il raccordo dalla posa ferma confermata. Cerca un punto distante almeno 1 m dalla posa attuale, entro i successivi 3,2 m lungo la traccia. L'orientamento salvato resta utilizzabile se è recente e lo spostamento a fine arresto è compatibile con la direzione salvata. Se sposti il Rover con comandi manuali, ripeti la misura GNSS mantenendo la missione selezionata. Se cade il WebSocket, **Collega Rover** recupera il punto di ripresa in memoria per un massimo di 10 minuti. Al settimo arresto automatico della stessa missione la pagina mostra un avviso.
 
 Il validatore confronta la direzione del muso e quella iniziale della traccia con la retta di raccordo. Accetta uno scostamento fino a 45°. Il margine dal geofence si misura lungo tutta la retta. Il controllo posizione mostra lo spostamento GNSS rispetto alla posa di riferimento e il limite di 0,50 m. Per una ripresa dal punto salvato, il riferimento di posizione è il nuovo FIX confermato a motori fermi. Se il riferimento di orientamento è più vecchio di 120 secondi, ripeti la misura mantenendo selezionata la missione.
+
+## Agganciare la traccia dalla posa attuale
+
+**Riprendi traccia** continua da un avanzamento già salvato e verifica che la nuova posa sia compatibile con quel punto. Usa **Aggancia da qui** per scegliere un nuovo ingresso a metà traccia dopo un riposizionamento. Serve il software aggiornato sia sul Rover sia sull'HP.
+
+1. Porta il Rover a mano vicino al ramo desiderato e orientalo nel verso della missione. Esegui una nuova **Misura riferimento GNSS** vicino alla posizione di ingresso. Attendi che il Rover risulti fermo e che la misura sia confermata.
+2. Seleziona missione e perimetro e premi **Aggancia da qui**. Il Rover cerca entro **5 m** un punto vicino compatibile con senso di marcia e margine dal geofence. Se sei già entro **0,50 m** da un punto valido inizia da quel punto. Altrimenti verifica un raccordo rettilineo in avanti.
+3. Controlla il metro di aggancio mostrato nella plancia e l'eventuale raccordo sulla mappa. Premi **Avvia riproduzione** per percorrere solo la parte della traccia successiva all'aggancio. La validazione lascia i motori a zero.
+4. Se l'aggancio è rifiutato, avvicina o riallinea il Rover al ramo desiderato, poi ripeti la misura GNSS e la validazione.
+
+A un incrocio più rami possono essere vicini. Controlla sulla mappa quale tratto è stato scelto prima di avviare.
+
+## Rotazione sul posto
+
+Dopo la misura del riferimento, la prua attuale indica dove guarda il muso. Il bersaglio scelto su traccia o raccordo può trovarsi anche a **180°**. Il Rover valida il raccordo e il margine dal geofence, ruota sul posto se l'errore verso il bersaglio raggiunge **45°** e riprende la guida quando l'errore angolare scende entro **20°**. Vicino all'inizio proietta la posa solo sui primi **5 m** del percorso per scegliere un punto utile in ordine di traccia.
+
+La rotazione richiede `motor_calibration.left_reverse_curve` e `motor_calibration.right_reverse_curve` in `profilo_guida.json`. Usa coppie misurate `[velocità in m/s, PWM in percentuale]` per ciascuna ruota in retromarcia. Il profilo attuale contiene le curve in avanti. Prima della rotazione serve il margine di guida più **0,35 m**. La manovra si arresta se lo spostamento supera **0,35 m**, se dura oltre **15 s**, se la bussola smette di indicare una rotazione o se la rotazione osservata è opposta al comando. Restano attivi lo stop operatore, il watchdog, i limiti di velocità, le verifiche di freschezza dei sensori e il geofence. [Scheda trazione e arresto](calibrazione/trazione-sicurezza.md)
 
 ## Come segue la traccia
 

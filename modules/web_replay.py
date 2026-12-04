@@ -11,12 +11,13 @@ from uuid import uuid4
 
 from modules.follow_route import (
     HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S,
-    RouteStop, RoverFollower,
+    RouteStop, RoverFollower, angle_delta,
 )
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.replay_log import ReplayLog
 from modules.route_replay import WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
+from modules.witmotion import compass_heading
 
 
 PROTOCOL = "terminator-replay-v3"
@@ -69,7 +70,7 @@ def measured_heading(samples):
     return math.degrees(math.atan2(north, east)), last
 
 
-def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None, use_compass=False):
+def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None, use_compass=False, join_nearby=False):
     if checks is None:
         checks = {}
     with check(checks, "fence", "Perimetro selezionato uguale al geofence del Rover"):
@@ -86,7 +87,8 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
-                             resume_from_m=resume_from_m, gnss_heading_only=True, use_compass=use_compass)
+                             resume_from_m=resume_from_m, gnss_heading_only=True, use_compass=use_compass,
+                             join_nearby=join_nearby)
 
 
 def build_route(data, local_fence, clearance):
@@ -432,7 +434,7 @@ class WebReplay:
         while time.monotonic() < deadline:
             if socket.closed:
                 raise RouteStop("Connessione chiusa durante la misura")
-            gps, _, rtcm, now = self.snapshot()
+            gps, imu, rtcm, now = self.snapshot()
             left, right, available = self.motion_state()
             if self.owner is not None or not available or left < 0 or right < 0:
                 raise RouteStop("Arresta la trazione manuale e ripeti la misura in avanti")
@@ -452,6 +454,12 @@ class WebReplay:
                         if lateral > 0.30 or not -0.2 <= forward <= 2:
                             raise RouteStop(f"Spostamento GNSS durante l’arresto ({forward:.2f} m avanti, "
                                             f"{lateral:.2f} m di lato). Ripeti la misura")
+                        if self.use_compass:
+                            compass = compass_heading(imu, now)
+                            if compass is None:
+                                raise RouteStop("Bussola WT9011DCL assente, scaduta o da calibrare")
+                            if abs(angle_delta(90 - compass - heading)) > 15:
+                                raise RouteStop("Bussola e GNSS discordano di oltre 15° durante la misura in rettilineo")
                         return {**gps, "fix_timestamp": stamp}
                     previous = gps
             await asyncio.sleep(PERIOD_S)
@@ -497,7 +505,7 @@ class WebReplay:
             await asyncio.sleep(PERIOD_S)
         raise RouteStop("Posa di ripresa non confermata: servono due FIX a motori fermi")
 
-    async def prepare(self, session, data, *, resume=False):
+    async def prepare(self, session, data, *, resume=False, join_nearby=False):
         if self.owns_motors:
             raise RouteStop("È già in corso una riproduzione")
         generation = self.stop_generation
@@ -530,7 +538,7 @@ class WebReplay:
                 raise RouteStop("Misura prima l’orientamento GNSS")
         follower = await asyncio.to_thread(build_follower, data, reference, self.profile_path,
                                            self.fence_path, session.checks, resume_from_m=progress,
-                                           use_compass=self.use_compass)
+                                           use_compass=self.use_compass, join_nearby=join_nearby)
         if self.owns_motors or generation != self.stop_generation:
             raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
         run_seconds = follower.run_seconds
@@ -542,7 +550,8 @@ class WebReplay:
             approach = [[gps["lat"], gps["lon"]], list(route.latlon_at(target))]
         validation = {"points_count": len(follower.mission_route.path),
                       "length_m": round(follower.mission_route.length_m, 2), "loop": follower.loop,
-                      "entry_radius_m": follower.approach_goal if follower.approaching else follower.entry_radius,
+                      "entry_radius_m": follower.approach_goal,
+                      "join_progress_m": follower.join_progress_m,
                       "approach": approach, "guidance": guidance, "resumed": resume,
                       "remaining_seconds": remaining}
         if not resume:
@@ -613,8 +622,9 @@ class WebReplay:
                                                   follower.route.path if follower.approaching else None, plan)
                         if view_task is None:
                             view_task = asyncio.create_task(self.publish_guidance(session))
-                    if session.replay_input is not None and follower.ordered is not None:
-                        # Reaching the join point is confirmed only after the connector ends.
+                    if (session.replay_input is not None and follower.ordered is not None
+                            and not (follower.approaching and follower.join_progress_m is not None)):
+                        # A new join has no completed section until the connector ends.
                         progress = (follower.resume_from_m or 0.0) if follower.approaching else follower.ordered.progress
                         session.resume_progress = progress
                         session.resume_reference = (follower.heading_deg(imu), {
@@ -714,7 +724,8 @@ class WebReplay:
         session = ReplaySession(ws)
         self.sessions.add(session)
         try:
-            await session.status("capabilities", "", manual=self.manual_drive is not None, resume_key=session.resume_key)
+            await session.status("capabilities", "", manual=self.manual_drive is not None,
+                                 nearby_join=True, resume_key=session.resume_key)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
                     continue
@@ -769,11 +780,11 @@ class WebReplay:
                         if self.manual_owner is session:
                             self.stop_manual("Misura terminata. Rover fermo")
                         session.measurement_task = asyncio.create_task(self.finish_measurement(session))
-                    elif action in ("prepare", "resume"):
+                    elif action in ("prepare", "resume", "join_nearby"):
                         session.checks = {}
-                        await self.prepare(session, data, resume=action == "resume")
+                        await self.prepare(session, data, resume=action == "resume", join_nearby=action == "join_nearby")
                 except (RouteStop, AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as exc:
-                    await session.status("blocked", str(exc), checks=session.checks if action in ("prepare", "resume") else {},
+                    await session.status("blocked", str(exc), checks=session.checks if action in ("prepare", "resume", "join_nearby") else {},
                                          resume_available=session.resume_progress is not None,
                                          interruptions=session.interruptions)
         finally:

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from modules.follow_route import RoverFollower, RouteStop, resume_entry, supervise
+from modules.follow_route import RoverFollower, RouteStop, nearby_entry, resume_entry, supervise
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, list_mission_history, load_mission
 
@@ -160,7 +160,7 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(self.route.preview(**moving)["heading_source"], "GNSS course over ground")
         self.assertIn("Orientamento", self.route.preview(**(moving | {"course_age_seconds": 2.0}))["reason"])
 
-    def test_compass_preview_uses_fresh_heading_and_blocks_gnss_fallback(self):
+    def test_wt9011dcl_preview_uses_fresh_heading_and_blocks_gnss_fallback(self):
         pose = self.live | {"require_compass": True, "measured_heading_deg": 90}
         self.assertEqual(self.route.preview(**pose)["heading_source"], "Bussola WT9011DCL")
         stale = pose | {"imu_age_seconds": 0.6, "speed_kmh": 3,
@@ -227,6 +227,19 @@ class RouteReplayTests(unittest.TestCase):
             self.assertEqual(history["old.json"]["motor_samples"], 0)
             self.assertEqual(history["new.json"]["motor_samples"], 1)
             self.assertIn("error", history["bad.json"])
+
+
+    def test_nearby_entry_selects_a_forward_connector_and_preserves_a_confirmed_target(self):
+        ordered = OrderedRoute([(0, 0), (12, 0), (24, 0)])
+        progress, connector = nearby_entry(ordered, (12, 1), 0, lambda _: 10, 2, 5)
+        self.assertAlmostEqual(progress, 13)
+        self.assertEqual(connector[1][-1], (13, 0))
+        same, _ = nearby_entry(ordered, (11.8, 1), 0, lambda _: 10, 2, 5, fixed_progress=progress)
+        self.assertEqual(same, progress)
+        with self.assertRaisesRegex(RouteStop, "direzione"):
+            nearby_entry(ordered, (12.2, 1), 0, lambda _: 10, 2, 5, fixed_progress=progress)
+        with self.assertRaisesRegex(RouteStop, "geofence"):
+            nearby_entry(ordered, (12, 1), 0, lambda p: 1 if 0.4 < p[1] < 0.6 else 10, 2, 5)
 
 
 class ActuationTests(unittest.TestCase):

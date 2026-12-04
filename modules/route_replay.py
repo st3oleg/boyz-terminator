@@ -89,11 +89,12 @@ class OrderedRoute:
         self.progress = 0.0
         self.previous_pose = None
 
-    def target(self, pose, lookahead):
-        movement = 0.0 if self.previous_pose is None else math.dist(pose, self.previous_pose)
+    def target(self, pose, lookahead, *, initial_window_m=0):
+        advance = (initial_window_m if self.previous_pose is None
+                   else 1.3 * math.dist(pose, self.previous_pose))
         # An unchanged FIX never advances the window to a different branch.
         # A curved segment can be longer than the measured chord.
-        upper = min(self.distances[-1], self.progress + 1.3 * movement)
+        upper = min(self.distances[-1], self.progress + advance)
         lower = max(0.0, self.progress - 0.25)
         best_distance = math.inf
         best_progress = self.progress
@@ -332,7 +333,8 @@ class RouteReplay:
                 rtcm_age_seconds=None, rtcm_connected=False,
                 speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None,
                 goal_radius_m=0.5, measured_heading_deg=None, require_compass=False, entry_extension_m=0, ordered=None,
-                adaptive=False, cross_limit_m=0.8, allow_pivot=False):
+                adaptive=False, cross_limit_m=0.8, allow_pivot=False,
+                pivot_target=None, pivot_threshold_deg=90, initial_window_m=0):
         """Calculate the target after checking the pose and the route geometry."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
@@ -390,7 +392,9 @@ class RouteReplay:
             cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
             remaining = None
         else:
-            target, cross, remaining = ordered.target(pose, self.controller.lookahead_m)
+            target, cross, remaining = ordered.target(
+                pose, self.controller.lookahead_m, initial_window_m=initial_window_m,
+            )
             result["remaining_route_m"] = round(remaining, 3)
         start = self.path[0]
         if (entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m
@@ -413,13 +417,20 @@ class RouteReplay:
         try:
             if ordered is None:
                 target = self.controller.target(self.path, x, y)
-            if adaptive and ordered is not None:
+            error = 0.0
+            if pivot_target is not None or (allow_pivot and ordered is None):
+                target = pivot_target if pivot_target is not None else target
+                direction = math.atan2(target[1] - y, target[0] - x)
+                error = (math.degrees(direction - yaw) + 180) % 360 - 180
+            elif adaptive and ordered is not None:
                 target, distance, error = ordered.adaptive_target(pose, yaw, self.controller.lookahead_m)
-                result.update(lookahead_m=round(distance, 3), target_heading_error_deg=round(error, 2))
-                if abs(error) >= 90 and not allow_pivot:
-                    raise ValueError("Bersaglio dietro al Rover. Rotazione sul posto indisponibile: "
-                                     "servono le curve motore misurate in retromarcia")
-            pivot = allow_pivot and abs(result.get("target_heading_error_deg", 0)) >= 90
+                result["lookahead_m"] = round(distance, 3)
+            if adaptive or allow_pivot:
+                result["target_heading_error_deg"] = round(error, 2)
+            if ordered is not None and abs(error) >= 90 and not allow_pivot:
+                raise ValueError("Bersaglio dietro al Rover. Rotazione sul posto indisponibile: "
+                                 "servono le curve motore misurate in retromarcia")
+            pivot = allow_pivot and (pivot_target is not None or abs(error) >= pivot_threshold_deg)
             curvature = None if pivot else self.controller.curvature(x, y, yaw, target)
             if pivot:
                 result["pivot_required"] = True
