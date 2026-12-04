@@ -213,6 +213,52 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         follower.update_gnss_heading(later, now + 1)
         self.assertAlmostEqual(follower.heading_deg({}), 26.565, places=2)
 
+    def test_compass_updates_guidance_without_new_gnss_fix(self):
+        gps, _, rtcm, now = self.snapshot()
+        follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
+                                  self.replay.fence_path, resume_from_m=2, use_compass=True)
+        imu = {"source": "WT9011DCL", "heading_deg": 90, "last_update": now - 0.1}
+        initial = follower.align(gps, imu, rtcm, now)
+        _, changed = follower.step(gps, {**imu, "heading_deg": 100}, rtcm, now + 0.2, 1, 0.2)
+        self.assertEqual(changed["heading_source"], "Bussola WT9011DCL")
+        self.assertNotEqual(initial["curvature_1pm"], changed["curvature_1pm"])
+        with self.assertRaisesRegex(RouteStop, "Bussola WT9011DCL"):
+            follower.step(gps, imu, rtcm, now + 0.6, 1.4, 0.4)
+
+    def test_compass_rejects_heading_disagreeing_with_reference(self):
+        gps, _, rtcm, now = self.snapshot()
+        follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
+                                  self.replay.fence_path, resume_from_m=2, use_compass=True)
+        imu = {"source": "WT9011DCL", "heading_deg": 270, "last_update": now}
+        with self.assertRaisesRegex(RouteStop, "oltre 15°"):
+            follower.align(gps, imu, rtcm, now)
+
+    async def test_compass_loss_neutralizes_motor_commands(self):
+        stamp = self.now
+        gps, _, rtcm, _ = self.snapshot()
+        self.replay.use_compass = True
+        self.replay.snapshot = lambda: (
+            {**gps, "last_update": self.now},
+            {"source": "WT9011DCL", "heading_deg": 90, "last_update": stamp},
+            rtcm, self.now,
+        )
+        commands = asyncio.Queue()
+        self.replay.drive = lambda left, right: commands.put_nowait((left, right))
+        self.replay.neutral = lambda: commands.put_nowait((0, 0))
+        await self.prepare_resume()
+        try:
+            pulse = await self.session.socket.until("presence")
+            self.session.accept_hold(pulse["challenge"], time.monotonic(),
+                                     reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+            self.assertNotEqual(await asyncio.wait_for(commands.get(), 1), (0, 0))
+            self.now += 0.6
+            stopped = await self.session.socket.until("stopped")
+            self.assertIn("Bussola WT9011DCL", stopped["detail"])
+            self.assertEqual(await asyncio.wait_for(commands.get(), 1), (0, 0))
+        finally:
+            self.replay.stop("Fine test")
+            await asyncio.wait_for(self.session.task, 2)
+
     async def test_resume_does_not_renew_expired_orientation(self):
         self.session.resume_reference[1]["fix_timestamp"] = self.now - 121
         with self.assertRaisesRegex(RouteStop, "121.0 s"):

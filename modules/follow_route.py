@@ -18,6 +18,8 @@ from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.route_replay import MAX_FIX_AGE_S, MotorCalibration, OrderedRoute, RouteReplay, _finite, load_mission, sample_age
 
+from modules.witmotion import compass_heading
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MISSION = "avantiDritto1_sola_andata_1795443165.json"
@@ -165,7 +167,7 @@ def resume_entry(ordered, progress, pose, heading, clearance, margin):
 
 class RoverFollower:
     def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None,
-                 allow_loop=False, adaptive=False, resume_from_m=None, gnss_heading_only=False):
+                 allow_loop=False, adaptive=False, resume_from_m=None, gnss_heading_only=False, use_compass=False):
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
         if profile.get("wheels_verified") is not True:
@@ -186,11 +188,12 @@ class RoverFollower:
         self.pivot_yaw = None
         self.approaching = False
         self.approach_heading_fix = None
-        self.gnss_heading_only = gnss_heading_only
+        self.use_compass = use_compass
+        self.gnss_heading_only = gnss_heading_only or use_compass
         self.gnss_heading_deg = None
         self.heading_fix = None
-        self.yaw_sign = None if gnss_heading_only else _finite(profile.get("imu_yaw_sign"), "verso IMU")
-        if not gnss_heading_only and self.yaw_sign not in (-1, 1):
+        self.yaw_sign = None if self.gnss_heading_only else _finite(profile.get("imu_yaw_sign"), "verso IMU")
+        if not self.gnss_heading_only and self.yaw_sign not in (-1, 1):
             raise ValueError("imu_yaw_sign deve essere -1 oppure +1")
         self.cruise = _finite(profile.get("cruise_mps"), "velocita di crociera")
         self.max_speed = _finite(profile.get("max_speed_mps"), "velocita massima")
@@ -246,8 +249,11 @@ class RoverFollower:
             return
         heading = math.degrees(math.atan2(north, east))
         if abs(angle_delta(heading - self.gnss_heading_deg)) >= 90:
-            raise RouteStop("Spostamento GNSS opposto all’ultimo orientamento. Ripeti la misura GNSS.")
-        self.gnss_heading_deg = heading
+            detail = ("Spostamento GNSS opposto alla prua della bussola" if self.use_compass
+                      else "Spostamento GNSS opposto all’ultimo orientamento. Ripeti la misura GNSS.")
+            raise RouteStop(detail)
+        if not self.use_compass:
+            self.gnss_heading_deg = heading
         self.heading_fix = gps.copy()
 
     def heading_deg(self, imu):
@@ -275,6 +281,12 @@ class RoverFollower:
             if self.gnss_heading_only:
                 self.gnss_heading_deg = actual_heading = _finite(samples, "direzione GNSS")
                 self.heading_fix = gps.copy()
+                if self.use_compass:
+                    actual_heading = self._compass_yaw(imu, now)
+                    if abs(angle_delta(actual_heading - self.gnss_heading_deg)) > 15:
+                        detail = "Bussola e orientamento di riferimento differiscono di oltre 15°"
+                        raise RouteStop(detail, checks={"orientation": {"ok": False, "detail": detail}})
+                    self.gnss_heading_deg = actual_heading
             else:
                 offsets = [math.radians(course - self.yaw_sign * raw_yaw) for course, raw_yaw in samples]
                 offset = math.degrees(math.atan2(sum(map(math.sin, offsets)), sum(map(math.cos, offsets))))
@@ -317,7 +329,16 @@ class RoverFollower:
         self.route.length_m = length
         self.approaching = True
 
+    def _compass_yaw(self, imu, now):
+        heading = compass_heading(imu, now)
+        if heading is None:
+            detail = "Bussola WT9011DCL assente, scaduta o da calibrare"
+            raise RouteStop(detail, checks={"orientation": {"ok": False, "detail": detail}})
+        return 90 - heading
+
     def _guidance(self, gps, imu, rtcm, now, offset):
+        if self.use_compass:
+            self.gnss_heading_deg = self._compass_yaw(imu, now)
         cross_limit = 0.8
         if self.adaptive:
             cross_limit = WEB_APPROACH_ERROR_M if self.approaching else WEB_TRACK_ERROR_M
@@ -325,6 +346,7 @@ class RoverFollower:
             lat=gps["lat"], lon=gps["lon"], rtk_status=gps["rtk_status"],
             fix_timestamp=gps["last_update"], now=now,
             measured_heading_deg=90 - self.gnss_heading_deg if self.gnss_heading_only else None,
+            require_compass=self.use_compass,
             imu_yaw_deg=imu.get("yaw"), imu_age_seconds=sample_age(now, imu.get("last_update")),
             imu_yaw_offset_deg=offset, imu_yaw_sign=self.yaw_sign,
             rtcm_age_seconds=rtcm["age_seconds"], rtcm_connected=rtcm["connected"],
@@ -335,9 +357,10 @@ class RoverFollower:
             allow_pivot=self.adaptive and not self.gnss_heading_only and self.motors.reverse_curves is not None,
         )
         if self.gnss_heading_only:
-            result["sensor_checks"].pop("imu", None)
-            if result["heading_source"] is not None:
-                result["heading_source"] = "Orientamento dai FIX GNSS"
+            if not self.use_compass:
+                result["sensor_checks"].pop("imu", None)
+                if result["heading_source"] is not None:
+                    result["heading_source"] = "Orientamento dai FIX GNSS"
             if abs(result.get("target_heading_error_deg", 0)) >= 90:
                 result["reason"] = "Bersaglio dietro al Rover. Riallinea il Rover e ripeti la misura GNSS."
         if not result["ready"]:
@@ -354,7 +377,7 @@ class RoverFollower:
             raise RouteStop("Ritardo nel ciclo di controllo")
         # A longer gap must not increase the maximum change in a single motor command.
         elapsed = min(elapsed, MAX_MOTOR_RAMP_INTERVAL_S)
-        if self.gnss_heading_only:
+        if self.gnss_heading_only and not self.use_compass:
             self.update_gnss_heading(gps, now)
         try:
             result = self._guidance(gps, imu, rtcm, now, self.yaw_offset)
@@ -370,14 +393,16 @@ class RoverFollower:
             self.route = self.mission_route
             self.approaching = False
             result = self._guidance(gps, imu, rtcm, now, self.yaw_offset)
+        if self.use_compass:
+            self.update_gnss_heading(gps, now)
         result["phase"] = "raccordo" if self.approaching else "traccia"
 
         pose = self._position(gps)
         ground_speed, fix_speed = self._check_speed(gps, pose, now)
         course_time = gps.get("course_update", 0.0)
-        if not self.gnss_heading_only and ground_speed is not None and ground_speed >= 0.5 and 0 <= now - course_time <= 1.5:
+        if (self.use_compass or not self.gnss_heading_only) and ground_speed is not None and ground_speed >= 0.5 and 0 <= now - course_time <= 1.5:
             gps_yaw = 90 - _finite(gps.get("heading"), "direzione GNSS")
-            imu_yaw = self.yaw_offset + self.yaw_sign * imu["yaw"]
+            imu_yaw = self.heading_deg(imu)
             disagreement = abs((gps_yaw - imu_yaw + 180) % 360 - 180)
             if disagreement > 45:
                 raise RouteStop("Direzione GNSS e IMU incoerenti")

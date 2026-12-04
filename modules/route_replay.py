@@ -331,7 +331,7 @@ class RouteReplay:
                 imu_age_seconds=None, imu_yaw_sign=None, imu_yaw_offset_deg=None,
                 rtcm_age_seconds=None, rtcm_connected=False,
                 speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None,
-                goal_radius_m=0.5, measured_heading_deg=None, entry_extension_m=0, ordered=None,
+                goal_radius_m=0.5, measured_heading_deg=None, require_compass=False, entry_extension_m=0, ordered=None,
                 adaptive=False, cross_limit_m=0.8, allow_pivot=False):
         """Calculate the target after checking the pose and the route geometry."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
@@ -351,7 +351,14 @@ class RouteReplay:
             checks["rtk"] = {"ok": False, "detail": str(exc)}
             return result
         try:
-            if measured_heading_deg is not None:
+            if require_compass:
+                if measured_heading_deg is None or not checks["imu"]["ok"]:
+                    result["reason"] = "Bussola WT9011DCL assente, scaduta o da calibrare"
+                    checks["imu"] = {"ok": False, "detail": result["reason"]}
+                    return result
+                yaw = math.radians(90 - measured_heading_deg)
+                result["heading_source"] = "Bussola WT9011DCL"
+            elif measured_heading_deg is not None:
                 yaw = math.radians(90 - _finite(measured_heading_deg, "orientamento GNSS misurato"))
                 result["heading_source"] = "Misura GNSS di calibrazione"
             elif (speed_kmh is not None and _finite(speed_kmh, "velocita GNSS") >= 1.8

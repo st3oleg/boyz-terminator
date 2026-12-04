@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Telemetry & Control Server - Terminator Rover
-- Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (/dev/ttyAMA4), Motori MDDS30 (GPIO 23/19)
+- Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (WT9011DCL BLE), Motori MDDS30 (GPIO 23/19)
 - Streaming video USB su porte 8081/8082 e CSI su /camera/csi/stream
 - Logica di trazione progressiva: START_PCT 20%, STEP_PCT 10%
 - Watchdog della teleoperazione a 2.6 secondi per arresto motori
@@ -39,7 +39,7 @@ sys.path.append(BASE_DIR)
 
 from modules.gps import GPSReader
 from modules.rtcm_client import RTCMClient
-from modules.imu import IMUReader
+from modules.witmotion import WitMotionReader, compass_heading
 from modules.hub_outbox import OutboxFull
 from modules.hub_reporter import HubReporter
 from modules.motor import MotorDriver
@@ -57,7 +57,7 @@ from modules.web_replay import PROTOCOL as REPLAY_PROTOCOL, WEB_ENTRY_RADIUS_M, 
 # Inizializzazione Hardware
 gps = GPSReader(port="/dev/ttyS0", baudrate=115200)
 SCATTER_STREAM_ID = uuid4().hex
-imu = IMUReader(port="/dev/ttyAMA4", baudrate=115200)
+imu = WitMotionReader()
 motors = None
 video_processes = {}
 usb_camera_devices = []
@@ -438,10 +438,11 @@ def apply_replay_manual_speeds(sx, dx):
 
 
 web_replay = WebReplay(
-    lambda: (gps.get_data(), {}, rtcm_client.snapshot(), time.time()),
+    lambda: (gps.get_data(), imu.get_data(), rtcm_client.snapshot(), time.time()),
     lambda: (driver_pwr_sx, driver_pwr_dx, motors is not None and not is_dry_run
              and not is_recording and teleop_ramp.target is None),
     apply_replay_speeds, stop_all_motors,
+    use_compass=True,
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
     manual_drive=apply_replay_manual_speeds,
@@ -477,18 +478,16 @@ async def handle_map_telemetry(request):
 
 def preview_replay_pose(route, g_data, i_data, **options):
     rtcm_state = rtcm_client.snapshot()
+    now = time.time()
     return route.preview(
+        require_compass=True, measured_heading_deg=compass_heading(i_data, now),
         lat=g_data["lat"], lon=g_data["lon"],
         rtk_status=g_data["rtk_status"],
-        fix_timestamp=g_data["last_update"], now=time.time(),
-        imu_yaw_deg=i_data["yaw"],
-        imu_age_seconds=(time.time() - i_data["last_update"] if i_data["last_update"] else None),
+        fix_timestamp=g_data["last_update"], now=now,
+        imu_age_seconds=(now - i_data["last_update"] if i_data["last_update"] else None),
         rtcm_age_seconds=rtcm_state.get("age_seconds"),
         rtcm_connected=rtcm_state.get("connected", False),
         obstacle_clear=False,
-        speed_kmh=g_data.get("speed_kmh"),
-        course_over_ground_deg=g_data.get("heading"),
-        course_age_seconds=(time.time() - g_data["course_update"] if g_data.get("course_update") else None),
         **options,
     )
 
@@ -508,12 +507,14 @@ def validate_replay_snapshot(data):
         radius = _finite(data.get("entry_radius_m", STRAIGHT_ENTRY_RADIUS_M), "tolleranza di ingresso")
         if radius not in (*ENTRY_RADII_M, WEB_ENTRY_RADIUS_M) or not isinstance(calibration, dict):
             raise ValueError("Calibrazione o tolleranza non valida")
-        heading = _finite(calibration.get("heading_deg"), "orientamento")
+        heading = compass_heading(i_data, time.time())
+        if heading is None:
+            raise ValueError("Bussola WT9011DCL assente, scaduta o da calibrare")
         lat = _finite(calibration.get("lat"), "latitudine calibrazione")
         lon = _finite(calibration.get("lon"), "longitudine calibrazione")
         stamp = _finite(calibration.get("fix_timestamp"), "ora calibrazione")
-        if not 0 <= heading < 360 or not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            raise ValueError("Coordinate o orientamento non validi")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("Coordinate di calibrazione non valide")
         if (g_data.get("rtk_status") != "FIX"
                 or not 0 <= time.time() - _finite(g_data.get("last_update"), "ora del FIX") <= 1.5):
             raise ValueError("Serve un RTK FIX attuale")
@@ -537,7 +538,7 @@ def validate_replay_snapshot(data):
             connector = copy(candidate)
             connector.path = points
             result["preview"] = preview_replay_pose(connector, g_data, i_data,
-                                                    measured_heading_deg=heading, goal_radius_m=radius)
+                                                    goal_radius_m=radius)
             result["approach"] = {
                 "segment": [[current_lat, current_lon], [candidate.origin_lat, candidate.origin_lon]],
                 "reason": f"Raccordo rettilineo di {distance:.2f} m · ingresso entro {radius_label}",
@@ -545,7 +546,7 @@ def validate_replay_snapshot(data):
         else:
             if abs(angle_delta(90 - heading - arrival)) > STRAIGHT_ALIGNMENT_DEG:
                 raise ValueError("Rover entro la tolleranza ma non allineato al primo tratto")
-            result["preview"] = preview_replay_pose(candidate, g_data, i_data, measured_heading_deg=heading,
+            result["preview"] = preview_replay_pose(candidate, g_data, i_data,
                                                     entry_extension_m=radius)
             result["approach"] = {"reason": f"Rover entro {radius_label} dalla partenza"}
     except (RouteStop, ValueError) as exc:
@@ -1124,7 +1125,9 @@ async def telemetry_broadcaster(app):
             "imu": {
                 "pitch": i_data["pitch"],
                 "roll": i_data["roll"],
-                "yaw": i_data["yaw"]
+                "yaw": i_data["yaw"],
+                "source": i_data["source"],
+                "heading_deg": compass_heading(i_data, now),
             },
             "motors": {
                 # left/right_pct restano i comandi nominali mostrati nel front end.

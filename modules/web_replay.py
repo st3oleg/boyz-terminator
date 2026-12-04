@@ -69,7 +69,7 @@ def measured_heading(samples):
     return math.degrees(math.atan2(north, east)), last
 
 
-def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None):
+def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None, use_compass=False):
     if checks is None:
         checks = {}
     with check(checks, "fence", "Perimetro selezionato uguale al geofence del Rover"):
@@ -86,7 +86,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
-                             resume_from_m=resume_from_m, gnss_heading_only=True)
+                             resume_from_m=resume_from_m, gnss_heading_only=True, use_compass=use_compass)
 
 
 def build_route(data, local_fence, clearance):
@@ -205,8 +205,9 @@ class ReplaySession:
 
 
 class WebReplay:
-    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None, log_dir=None):
+    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None, log_dir=None, use_compass=False):
         self.snapshot = snapshot
+        self.use_compass = use_compass
         self.motion_state = motion_state
         self.drive = drive
         self.neutral = neutral
@@ -415,7 +416,13 @@ class WebReplay:
         if errors:
             raise RouteStop(". ".join(errors) + ". Ripeti la misura.")
         with check(checks, "alignment", "Raccordo o ingresso in traccia verificato"):
-            guidance = follower.align(gps, imu, rtcm, now)
+            try:
+                guidance = follower.align(gps, imu, rtcm, now)
+            except RouteStop as exc:
+                checks.update(exc.checks or {})
+                raise
+        if self.use_compass:
+            checks["orientation"] = {"ok": True, "detail": "Bussola WT9011DCL verificata"}
         return guidance, gps, CALIBRATION_SECONDS - age
 
     async def confirm_stopped_pose(self, heading, moving, socket):
@@ -522,7 +529,8 @@ class WebReplay:
             if reference is None:
                 raise RouteStop("Misura prima l’orientamento GNSS")
         follower = await asyncio.to_thread(build_follower, data, reference, self.profile_path,
-                                           self.fence_path, session.checks, resume_from_m=progress)
+                                           self.fence_path, session.checks, resume_from_m=progress,
+                                           use_compass=self.use_compass)
         if self.owns_motors or generation != self.stop_generation:
             raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
         run_seconds = follower.run_seconds
@@ -612,7 +620,7 @@ class WebReplay:
                         session.resume_reference = (follower.heading_deg(imu), {
                             "lat": gps["lat"], "lon": gps["lon"],
                             "fix_timestamp": gps["last_update"],
-                            "heading_timestamp": follower.heading_fix["last_update"],
+                            "heading_timestamp": imu["last_update"] if self.use_compass else follower.heading_fix["last_update"],
                         })
                     last_step = tick
                 await asyncio.sleep(PERIOD_S)

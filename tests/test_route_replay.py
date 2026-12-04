@@ -160,6 +160,15 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(self.route.preview(**moving)["heading_source"], "GNSS course over ground")
         self.assertIn("Orientamento", self.route.preview(**(moving | {"course_age_seconds": 2.0}))["reason"])
 
+    def test_compass_preview_uses_fresh_heading_and_blocks_gnss_fallback(self):
+        pose = self.live | {"require_compass": True, "measured_heading_deg": 90}
+        self.assertEqual(self.route.preview(**pose)["heading_source"], "Bussola WT9011DCL")
+        stale = pose | {"imu_age_seconds": 0.6, "speed_kmh": 3,
+                        "course_over_ground_deg": 90, "course_age_seconds": 0.1}
+        preview = self.route.preview(**stale)
+        self.assertIsNone(preview["heading_source"])
+        self.assertIn("Bussola WT9011DCL", preview["reason"])
+
     def test_goal_stops_before_motor_plan(self):
         at_goal = self.live | {"lon": ORIGIN_LON + 0.00004}
         self.assertEqual(self.route.preview(**at_goal)["reason"], "Meta raggiunta")
