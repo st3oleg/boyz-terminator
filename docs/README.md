@@ -4,6 +4,8 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 
 ## Documenti
 
+- [Calibrazione e collaudo del Rover](calibrazione/README.md), con inventario, prove già documentate e schede per orientamento, GNSS, camere, LiDAR, trazione e arresto.
+
 - Prima prova ad anello del 2 dicembre 2026 e versioni Git di riferimento. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
 - [Analisi del codice e dello storico](analisi-codice.md): componenti realmente presenti, differenze rispetto allo storico e vulnerabilità prioritarie.

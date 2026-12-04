@@ -136,6 +136,8 @@ Prima di lanciare nuovamente `./run.sh cli stream`, ferma `terminator-witmotion.
 
 ## 6. Configurare la prua del Rover
 
+Prima di configurare segno e offset, Autopilota mostra **DA CALIBRARE**, lo yaw grezzo e un punto azzurro sulla posizione GNSS. Il punto diventa una freccia quando arriva una prua valida. Per leggere lo yaw anche da terminale, esegui `/usr/bin/python3 -m modules.witmotion` da `/home/terminator/Documents` con il servizio di acquisizione attivo.
+
 1. Verifica nell'app WitMotion che il sensore usi la fusione a **9 assi** e completa la calibrazione magnetica sui tre assi. Conserva l'uscita standard accelerazione, giroscopio e angoli a circa 10 Hz. Calibra lontano da ferro e sorgenti magnetiche, poi monta il sensore rigidamente. Il manuale indica almeno 20 cm dalle sorgenti di interferenza. Verifica la stabilità nella posizione finale, con l'elettronica accesa e con il cavo USB-C nella posizione prevista. [Manuale V251201](https://device.report/manual/19281043)
 2. Confronta lo yaw grezzo con due direzioni note del muso, preferibilmente a circa 90° l'una dall'altra. Usa una prua di riferimento rispetto al **nord vero**, per esempio la direzione di un rettilineo misurata con il GNSS RTK. Scegli il segno `+1` se lo yaw aumenta durante una rotazione oraria e `-1` se diminuisce, tenendo conto del passaggio da +180° a −180°.
 3. Calcola `offset = prua_vera_di_riferimento - segno × yaw_grezzo`. L'offset include il montaggio e la correzione rispetto al nord vero. Verifica il risultato su altre direzioni, incluso il passaggio 359°–0°. Se l'errore cambia molto con l'orientamento o con l'elettronica accesa, correggi il montaggio e ripeti la calibrazione prima della guida.

@@ -97,6 +97,21 @@
             transform: translateX(-50%);
         }
 
+        .rover-position-dot {
+            width: 12px;
+            height: 12px;
+            position: absolute;
+            inset: 8px;
+            border: 2px solid white;
+            border-radius: 50%;
+            background: #38bdf8;
+            box-shadow: 0 0 5px #0f172a;
+        }
+
+        .custom-rover-pin [hidden] {
+            display: none;
+        }
+
         .rover-heading-icon {
             transition: transform 0.1s ease-out;
             transform-origin: center center;
@@ -128,13 +143,11 @@
     <div class="absolute top-2 left-1/2 transform -translate-x-1/2 z-30 flex items-start gap-2.5 pointer-events-auto">
         <div class="flex flex-col items-center">
             <div class="relative w-72 md:w-80 h-8 compass-mask bg-slate-950/80 backdrop-blur-md border-b border-sky-500/40 rounded-b-xl flex items-center justify-center overflow-hidden">
-                <div id="compass-tape" class="text-xs font-mono font-bold tracking-widest text-sky-300 whitespace-nowrap transition-transform duration-75">
-                    N · · · NE · · · E · · · SE · · · S · · · SW · · · W · · · NW · · · N · · · NE · · · E
-                </div>
+                <div id="compass-tape" style="visibility: hidden" class="flex shrink-0 text-xs font-mono font-bold text-sky-300 transition-transform duration-75" aria-hidden="true"></div>
                 <div class="absolute w-0.5 h-full bg-red-500"></div>
             </div>
             <div class="text-[11px] font-mono font-black text-sky-400 mt-1 bg-slate-950/85 px-2.5 py-0.5 rounded-md border border-slate-800 flex items-center gap-2 shadow-lg">
-                <span><span id="heading-deg">—</span> PRUA WT9011DCL</span>
+                <span>PRUA WT9011DCL <span id="heading-deg">—</span></span>
                 <span class="text-slate-600">|</span>
                 <span id="mode-badge" class="text-emerald-400 font-bold uppercase">MANUAL</span>
                 <span class="text-slate-600">|</span>
@@ -512,6 +525,47 @@
 
         document.addEventListener('visibilitychange', requestAutomaticoTakeover);
 
+        function renderHeading(imu) {
+            const witmotion = imu?.source === 'WT9011DCL' ? imu : null;
+            const heading = witmotion?.heading_deg;
+            const valid = Number.isFinite(heading) && heading >= 0 && heading < 360;
+            const rawYaw = witmotion?.yaw;
+            const label = document.getElementById('heading-deg');
+            if (valid) {
+                label.innerText = `${(Math.round(heading) % 360).toString().padStart(3, '0')}°`;
+            } else if (Number.isFinite(rawYaw)) {
+                const status = witmotion.heading_calibrated === true ? 'INDISPONIBILE' : 'DA CALIBRARE';
+                label.innerText = `${status} · YAW ${rawYaw.toFixed(1)}°`;
+            } else {
+                label.innerText = 'INDISPONIBILE';
+            }
+
+            const tape = document.getElementById('compass-tape');
+            tape.style.visibility = valid ? '' : 'hidden';
+            if (valid) {
+                const tickWidth = 64;
+                if (!tape.childElementCount) {
+                    const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+                    for (let index = 0; index < 25; index++) {
+                        const tick = document.createElement('span');
+                        tick.style.width = `${tickWidth}px`;
+                        tick.style.textAlign = 'center';
+                        tick.textContent = directions[(index + 4) % directions.length];
+                        tape.append(tick);
+                    }
+                }
+                tape.style.transform = `translateX(${-(heading / 45) * tickWidth}px)`;
+            }
+
+            const arrow = document.getElementById('rover-arrow');
+            const dot = document.getElementById('rover-position-dot');
+            if (arrow && dot) {
+                arrow.hidden = !valid;
+                dot.hidden = valid;
+                if (valid) arrow.style.transform = `rotate(${heading}deg)`;
+            }
+        }
+
         function clearAttitude() {
             document.getElementById('gyro-roll').innerText = '—';
             document.getElementById('gyro-pitch').innerText = '—';
@@ -655,27 +709,15 @@
                             document.getElementById('gps-acc').innerText = accStr;
                             document.getElementById('gps-speed').innerText = `${speed.toFixed(1)} km/h`;
 
-                            if (lat && lat !== 0 && roverMarker) {
+                            if (Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0) && roverMarker) {
                                 roverLastCoord = [lat, lon];
                                 roverMarker.setLatLng(roverLastCoord);
+                                if (!tacticalMap.hasLayer(roverMarker)) roverMarker.addTo(tacticalMap);
                                 if (minimapFollow) tacticalMap.panTo(roverLastCoord);
                             }
                         }
 
-                        const yawNorm = data.imu?.source === 'WT9011DCL' ? data.imu.heading_deg : null;
-                        const headingValid = Number.isFinite(yawNorm);
-                        document.getElementById('heading-deg').innerText = headingValid
-                            ? `${(Math.round(yawNorm) % 360).toString().padStart(3, '0')}°` : '—';
-                        document.getElementById('compass-tape').style.visibility = headingValid ? '' : 'hidden';
-
-                        const arrowEl = document.getElementById('rover-arrow');
-                        if (arrowEl) {
-                            arrowEl.style.visibility = headingValid ? '' : 'hidden';
-                            if (headingValid) arrowEl.style.transform = `rotate(${yawNorm}deg)`;
-                        }
-                        if (headingValid) {
-                            document.getElementById('compass-tape').style.transform = `translateX(${(yawNorm / 360) * -120}px)`;
-                        }
+                        renderHeading(data.imu);
 
                         const { roll, pitch } = data.imu ?? {};
                         if (Number.isFinite(roll) && Number.isFinite(pitch)) {
@@ -739,9 +781,9 @@
             };
 
             ws.onclose = () => {
-                document.getElementById('heading-deg').innerText = '—';
-                document.getElementById('compass-tape').style.visibility = 'hidden';
-                document.getElementById('rover-arrow')?.style.setProperty('visibility', 'hidden');
+                renderHeading(null);
+                roverMarker?.remove();
+                roverLastCoord = null;
                 clearAttitude();
                 dot.className = "w-2 h-2 rounded-full bg-red-500";
                 statusTxt.innerText = "OFFLINE";
@@ -1018,7 +1060,8 @@
             const arrowIcon = L.divIcon({
                 className: 'custom-rover-pin',
                 html: `
-                    <div id="rover-arrow" class="rover-heading-icon flex items-center justify-center w-7 h-7">
+                    <div id="rover-position-dot" class="rover-position-dot" aria-hidden="true"></div>
+                    <div id="rover-arrow" hidden aria-hidden="true" class="rover-heading-icon flex items-center justify-center w-7 h-7">
                         <svg viewBox="0 0 24 24" class="w-6 h-6 filter drop-shadow-[0_0_4px_rgba(56,189,248,0.9)]" fill="#38bdf8">
                             <path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/>
                         </svg>
@@ -1028,7 +1071,7 @@
                 iconAnchor: [14, 14]
             });
 
-            roverMarker = L.marker([45.9055, 12.4380], { icon: arrowIcon }).addTo(tacticalMap);
+            roverMarker = L.marker([45.9055, 12.4380], { icon: arrowIcon, title: 'Posizione Rover' });
         }
 
         function renderCenterline(pts) {

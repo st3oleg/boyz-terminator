@@ -1127,6 +1127,7 @@ async def telemetry_broadcaster(app):
                 "roll": i_data["roll"],
                 "yaw": i_data["yaw"],
                 "source": i_data["source"],
+                "heading_calibrated": imu.calibrated,
                 "heading_deg": compass_heading(i_data, now),
             },
             "motors": {
