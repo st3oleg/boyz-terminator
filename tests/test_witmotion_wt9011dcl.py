@@ -1,75 +1,82 @@
 import asyncio
-import struct
+import json
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
-from modules.witmotion import CONNECT_TIMEOUT_S, NOTIFY_UUIDS, WitMotionReader, compass_heading, decode_angles
+from modules.witmotion import ADDRESS, WitMotionReader, compass_heading
+from modules.witmotion_collector import collect, publish_sample
 
 
 class WitMotionWT9011DCLTest(unittest.TestCase):
-    def test_wt9011dcl_attitude_and_heading_wrap(self):
-        packet = struct.pack("<BB9h", 0x55, 0x61, 0, 0, 2048, 0, 0, 0, 4096, -4096, -16384)
-        self.assertEqual(decode_angles(packet), (22.5, -22.5, -90))
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "sample.json"
         with patch.dict("os.environ", WITMOTION_HEADING_SIGN="1", WITMOTION_HEADING_OFFSET_DEG="10"):
-            reader = WitMotionReader()
-        reader._notify(None, packet)
-        sample = reader.get_data()
-        self.assertEqual(compass_heading(sample, sample["last_update"]), 280)
-        self.assertIsNone(compass_heading(sample, sample["last_update"] + 0.6))
-        self.assertIsNone(compass_heading({**sample, "source": "WT6061"}, sample["last_update"]))
-        reader._clear()
-        self.assertIsNone(reader.get_data()["heading_deg"])
+            self.reader = WitMotionReader(self.path)
 
-    def test_wt9011dcl_rejects_register_response_and_truncated_packet(self):
-        self.assertIsNone(decode_angles(bytes.fromhex("5571") + bytes(18)))
-        self.assertIsNone(decode_angles(bytes.fromhex("5561") + bytes(17)))
+    def test_wt9011dcl_sample_preserves_timestamp_and_wraps_heading(self):
+        sample = SimpleNamespace(roll=22.5, pitch=-22.5, yaw=-90, t=time.time())
+        publish_sample(self.path, sample)
+        data = self.reader.get_data()
+        self.assertEqual((data["roll"], data["pitch"], data["yaw"]), (22.5, -22.5, -90))
+        self.assertEqual(data["last_update"], sample.t)
+        self.assertEqual(compass_heading(data, time.time()), 280)
+
+    def test_wt9011dcl_stale_sample_and_bad_payload_are_unavailable(self):
+        publish_sample(self.path, SimpleNamespace(roll=0, pitch=0, yaw=90, t=time.time() - 3))
+        self.assertFalse(self.path.exists())
+        publish_sample(self.path, SimpleNamespace(roll=0, pitch=0, yaw=90, t=time.time()))
+        with patch("modules.witmotion.time.monotonic", return_value=time.monotonic() + 1):
+            self.assertIsNone(self.reader.get_data()["heading_deg"])
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.path.write_text(json.dumps({**data, "source": "WT6061"}), encoding="utf-8")
+        self.assertIsNone(self.reader.get_data()["heading_deg"])
+        self.path.write_text("{", encoding="utf-8")
+        self.assertEqual(self.reader.get_data()["last_update"], 0)
 
 
-class WitMotionWT9011DCLConnectionTest(unittest.IsolatedAsyncioTestCase):
-    async def test_wt9011dcl_retries_connection_timeout_and_reads_angles(self):
-        reader = WitMotionReader()
-        device = object()
-        scan = AsyncMock(return_value=device)
-        failed_client = MagicMock()
-        failed_client.__aenter__.side_effect = TimeoutError()
-        connected_client = MagicMock()
-        connected_client.__aenter__.return_value = connected_client
-        connected_client.services.get_characteristic.side_effect = lambda uuid: uuid if uuid == NOTIFY_UUIDS[1] else None
-        sample = {}
+class WitMotionWT9011DCLCollectorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wt9011dcl_uses_configured_device_and_clears_sample_on_stop(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / "sample.json"
+        target = SimpleNamespace(address=ADDRESS)
+        other = SimpleNamespace(address="00:11:22:33:44:55")
+        first_sample_published = asyncio.Event()
+        selected_devices = []
 
-        async def send_notification(_uuid, callback):
-            callback(None, struct.pack("<BB9h", 0x55, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 16384))
-            sample.update(reader.get_data())
-            reader._stop.set()
+        class FakeWitClient:
+            def __init__(self, *, on_status, on_disconnect):
+                self.on_disconnect = on_disconnect
+                self.is_connected = False
 
-        connected_client.start_notify = AsyncMock(side_effect=send_notification)
-        client = MagicMock(side_effect=[failed_client, connected_client])
-        bleak = SimpleNamespace(BleakClient=client, BleakScanner=SimpleNamespace(find_device_by_address=scan))
-        with patch.dict("sys.modules", bleak=bleak), self.assertLogs(level="WARNING") as logs:
-            await asyncio.wait_for(reader._read(), timeout=3)
+            async def scan(self, *, timeout):
+                return [(other, None, -10), (target, None, -50)]
 
-        self.assertIn("connessione BLE: TimeoutError()", logs.output[0])
-        self.assertEqual(scan.await_count, 2)
-        client.assert_called_with(device, timeout=CONNECT_TIMEOUT_S)
-        connected_client.start_notify.assert_awaited_once_with(NOTIFY_UUIDS[1], reader._notify)
-        self.assertEqual(sample["yaw"], 90)
-        self.assertIsNone(reader.get_data()["yaw"])
+            async def connect_device(self, device):
+                selected_devices.append(device)
+                self.is_connected = True
 
-    async def test_wt9011dcl_stop_cancels_pending_scan(self):
-        reader = WitMotionReader()
-        scan_started = asyncio.Event()
+            async def stream(self):
+                yield SimpleNamespace(roll=1, pitch=2, yaw=3, t=time.time())
+                first_sample_published.set()
+                await asyncio.Future()
 
-        async def scan(*_args, **_kwargs):
-            scan_started.set()
-            await asyncio.Future()
+            async def disconnect(self):
+                self.is_connected = False
+                self.on_disconnect(True)
 
-        scanner = AsyncMock(side_effect=scan)
-        bleak = SimpleNamespace(BleakClient=MagicMock(), BleakScanner=SimpleNamespace(find_device_by_address=scanner))
-        with patch.dict("sys.modules", bleak=bleak):
-            task = asyncio.create_task(reader._run())
-            await asyncio.wait_for(scan_started.wait(), timeout=1)
-            reader.stop()
-            await asyncio.wait_for(task, timeout=1)
-        scanner.assert_awaited_once()
-        bleak.BleakClient.assert_not_called()
+        task = asyncio.create_task(collect(FakeWitClient, ADDRESS, path))
+        try:
+            await asyncio.wait_for(first_sample_published.wait(), timeout=1)
+            self.assertEqual(selected_devices, [target])
+            self.assertEqual(WitMotionReader(path).get_data()["yaw"], 3)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=1)
+
+        self.assertFalse(path.exists())

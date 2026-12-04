@@ -1,0 +1,18 @@
+[Unit]
+Description=Acquisizione WT9011DCL con il client GitHub
+Wants=bluetooth.service
+After=bluetooth.service
+
+[Service]
+User=terminator
+WorkingDirectory=/home/terminator/Documents
+EnvironmentFile=-/home/terminator/.config/terminator/rover-01.env
+Environment=PYTHONPATH=/home/terminator/Documents/APP-WT9011DCL-BT50-Linux
+RuntimeDirectory=terminator-witmotion
+RuntimeDirectoryMode=0750
+ExecStart=/home/terminator/Documents/APP-WT9011DCL-BT50-Linux/.venv/bin/python -u -m modules.witmotion_collector
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

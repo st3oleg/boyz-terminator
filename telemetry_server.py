@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Telemetry & Control Server - Terminator Rover
-- Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (WT9011DCL BLE), Motori MDDS30 (GPIO 23/19)
+- Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (campioni del servizio WT9011DCL), Motori MDDS30 (GPIO 23/19)
 - Streaming video USB su porte 8081/8082 e CSI su /camera/csi/stream
 - Logica di trazione progressiva: START_PCT 20%, STEP_PCT 10%
 - Watchdog della teleoperazione a 2.6 secondi per arresto motori
@@ -1309,7 +1309,6 @@ async def on_startup(app):
 
     # 3. Avvio Sensori & Tasks asincroni
     gps.start()
-    imu.start()
     if BASE_TAILSCALE_HOST:
         rtcm_task_handle = asyncio.create_task(rtcm_client.run())
     base_uplink_task_handle = asyncio.create_task(rover_uplink_task(app))
@@ -1368,7 +1367,6 @@ async def on_cleanup(app):
     await asyncio.to_thread(csi_camera.stop)
 
     gps.stop()
-    imu.stop()
     await app["base_http_session"].close()
     if motors:
         motors.close()

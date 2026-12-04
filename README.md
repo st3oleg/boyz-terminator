@@ -28,6 +28,8 @@ Sostituisci `<IP_DEL_RASPBERRY>` con l'indirizzo LAN o Tailscale effettivo. Il p
 
 ## Avvio su richiesta dall'Hub
 
+Per usare la bussola, installa e abilita anche il [servizio di acquisizione WT9011DCL](docs/witmotion-wt9011dcl-raspberry.md#5-avviare-il-client-github-con-il-rover).
+
 Il pulsante **Apri la pagina del Rover** in **Hub dispositivi** attende HTTP 200 da `/healthz` e apre Autopilota sull'HP. Il WebSocket e i video raggiungono direttamente il Rover tramite Tailscale Serve. Vedi la [guida Hub dispositivi](https://github.com/st3oleg/HP-linux/blob/main/docs/hub-dispositivi.md). La prima connessione alla porta `8080` sull'indirizzo Tailscale del Rover avvia il servizio. L'HP e il browser devono poter raggiungere il Rover via Tailscale.
 
 Dopo il pull, installa e abilita le unità sul Raspberry del Rover. Esegui l'operazione a Rover fermo, dopo aver chiuso eventuali istanze precedenti che occupano la porta.

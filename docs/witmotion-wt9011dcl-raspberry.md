@@ -84,26 +84,55 @@ La scheda tecnica V251201 indica 20 ore di funzionamento, 100 mAh e circa due or
 3. Per simulare l'arrivo dell'alimentazione USB senza riavviare il Raspberry, scollega il cavo e spegni il sensore con una pressione lunga. Da sensore spento, controlla che una scansione non lo mostri come appena rilevato. Reinserisci il cavo nella porta del Raspberry già acceso, senza premere il pulsante. Cerca il sensore con una nuova scansione e prova a leggere i dati. Se non appare entro 20 secondi, premi il pulsante e ripeti la scansione come controllo.
 4. Se l'unità si annuncia e trasmette senza premere il pulsante, annota che si avvia quando arriva alimentazione USB. La prova a freddo del rover resta distinta e va fatta quando è possibile spegnerlo e riaccenderlo. Se compare solo dopo la pressione, pianifica l'accensione manuale del sensore. Il manuale V251201 documenta l'accensione tramite pulsante e lo spegnimento dopo 24 ore senza connessione.
 
-## 5. Installare il lettore usato dal servizio Rover
+## 5. Avviare il client GitHub con il Rover
 
-Mantieni la trazione disabilitata. Chiudi il client di prova e ogni altra connessione BLE al WT9011DCL. Il vecchio sensore seriale può restare collegato. Il servizio web legge il WT9011DCL, indirizzo predefinito `FC:5B:C2:31:D2:6D`.
+Il 4 dicembre 2026 il client GitHub sul Raspberry del Rover ha ricevuto i dati del WT9011DCL a circa 10 Hz. Il lettore BLE precedente del Rover si è fermato alla connessione. Il servizio `terminator-witmotion` usa ora `WitClient`, la classe che gestisce scansione, connessione e ricezione anche per `./run.sh cli stream`. Il servizio usa il checkout e la `.venv` già collaudati nella sezione 3. Conserva quella revisione del client.
 
-Porta sul Raspberry la revisione aggiornata del progetto Rover e sull'HP quella dell'Hub. Il checkout del Raspberry, nell'installazione standard, è `/home/terminator/Documents`. Prima di aggiornare controlla la persistenza del filesystem come indicato nella sezione 1. Se le revisioni sono già sul rispettivo remoto, usa la procedura [Aggiornare e verificare il Raspberry](riproduzione-traccia.md#aggiornare-e-verificare-il-raspberry). Le modifiche locali sul PC vanno trasferite prima di fare la prova.
+Il processo di acquisizione pubblica l'ultimo campione in `/run/terminator-witmotion/sample.json`, con il timestamp di ricezione. La telemetria del Rover legge il file, applica la calibrazione della prua e tratta il campione come indisponibile dopo **0,5 s**. La scrittura atomica permette al Rover di leggere un campione completo anche mentre il client pubblica quello successivo.
 
-Il servizio usa `/usr/bin/python3`. Installa Bleak per quell'interprete e prova il lettore come utente `terminator`, da una shell del Raspberry:
+### Installazione e avvio
+
+Mantieni la trazione disabilitata. Chiudi il client di prova e ogni altra connessione BLE al WT9011DCL. Il vecchio sensore seriale può restare collegato. Accendi il WT9011DCL e verifica `Powered: yes` come nella sezione 2. Il servizio seleziona il sensore tramite l'indirizzo `FC:5B:C2:31:D2:6D`.
+
+Esegui sul Raspberry con filesystem persistente scrivibile, dopo il pull dei file aggiornati:
 
 ```bash
-sudo apt install bluez python3-bleak
-sudo systemctl enable --now bluetooth
-/usr/bin/python3 -c 'from bleak import BleakClient; print("Bleak OK")'
-sudo systemctl stop terminator-rover.socket terminator-rover.service
-cd /home/terminator/Documents
-sudo -u terminator /usr/bin/python3 -m modules.witmotion
+cd /home/terminator/Documents &&
+sudo systemctl stop terminator-rover.socket terminator-rover.service &&
+sudo -u terminator env PYTHONPATH="$PWD/APP-WT9011DCL-BT50-Linux" \
+  ./APP-WT9011DCL-BT50-Linux/.venv/bin/python -c 'from wt9011.client import WitClient; print("WitClient OK")' &&
+sudo install -m 644 deploy/systemd/terminator-{rover,witmotion}.service /etc/systemd/system/ &&
+sudo systemctl daemon-reload &&
+sudo systemctl enable --now terminator-witmotion.service
 ```
 
-All'avvio compare `Test WT9011DCL via BLE` con l'indirizzo del sensore. La diagnostica distingue scansione, connessione, attivazione delle notifiche e attesa dei pacchetti angolari. Il lettore concede fino a 12 s alla scansione e 30 s a ciascun tentativo di connessione. Se un tentativo fallisce, il log mostra la fase e il tipo di errore, poi il lettore riprova dopo un secondo. Il test seriale del WT6061 si avvia con `/usr/bin/python3 -m modules.imu` e mostra `Test WT6061 via seriale`.
+Systemd avvia l'acquisizione al boot. Anche l'avvio di `terminator-rover.service` richiede l'avvio del servizio di acquisizione senza attendere la connessione BLE. Dopo un riavvio controlla che il Bluetooth sia acceso e che il sensore trasmetta.
 
-Dopo la connessione, controlla che `last_update` avanzi e che roll, pitch e yaw rispondano ai movimenti del sensore. Spegnilo e verifica che gli angoli diventino indisponibili. Riaccendilo e verifica che arrivino nuovi campioni. Chiudi con **Ctrl+C**. Se interrompi il collaudo a questo punto, ripristina il servizio web con `sudo systemctl start terminator-rover.socket terminator-rover.service`.
+### Controlli sul Rover
+
+1. Verifica nel journal la ricerca del sensore, la connessione e gli eventuali errori.
+
+   ```bash
+   sudo journalctl -u terminator-witmotion.service -n 40 --no-pager
+   ```
+
+2. Leggi i campioni senza aprire un'altra connessione Bluetooth.
+
+   ```bash
+   cd /home/terminator/Documents
+   sudo -u terminator /usr/bin/python3 -m modules.witmotion
+   ```
+
+   Verifica che `last_update` avanzi e che lo yaw cambi durante una rotazione. Spegni il sensore e verifica che gli angoli diventino indisponibili. Riaccendilo e verifica il ritorno dei campioni. Chiudi con **Ctrl+C**.
+
+3. Avvia il servizio del Rover e controlla la risposta web.
+
+   ```bash
+   sudo systemctl start terminator-rover.socket terminator-rover.service
+   curl -fsS --max-time 10 http://127.0.0.1:8080/healthz
+   ```
+
+Prima di lanciare nuovamente `./run.sh cli stream`, ferma `terminator-witmotion.service` per liberare il sensore. Riavvia l'acquisizione dopo la prova da terminale. Il test seriale del WT6061 si avvia con `/usr/bin/python3 -m modules.imu`.
 
 ## 6. Configurare la prua del Rover
 
@@ -117,11 +146,11 @@ WITMOTION_HEADING_SIGN=SEGNO_MISURATO
 WITMOTION_HEADING_OFFSET_DEG=OFFSET_MISURATO
 ```
 
-Per sostituire l'indirizzo predefinito, usa `WITMOTION_BLE_ADDRESS` nello stesso file. Verifica che il servizio usi quel file con `systemctl cat terminator-rover.service` e riavvia:
+Per sostituire l'indirizzo predefinito, usa `WITMOTION_BLE_ADDRESS` nello stesso file e riavvia `terminator-witmotion.service`. Per applicare segno e offset, riavvia il servizio Rover:
 
 ```bash
 sudo systemctl start terminator-rover.socket
-sudo systemctl start terminator-rover.service
+sudo systemctl restart terminator-rover.service
 curl -fsS --max-time 10 http://127.0.0.1:8080/healthz
 sudo journalctl -u terminator-rover.service -n 40 --no-pager
 ```

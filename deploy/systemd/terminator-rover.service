@@ -1,7 +1,8 @@
 [Unit]
 Description=Telemetria e controllo del Rover Terminator
 Requires=terminator-rover.socket
-After=terminator-rover.socket
+Wants=terminator-witmotion.service
+After=terminator-rover.socket terminator-witmotion.service
 
 [Service]
 User=terminator
