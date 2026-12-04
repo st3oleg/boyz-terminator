@@ -71,7 +71,7 @@ class IMUReader:
 
 
 if __name__ == "__main__":
-    print("Test lettura IMU da /dev/ttyAMA4 (Ctrl+C per uscire)...")
+    print("Test WT6061 via seriale /dev/ttyAMA4 (Ctrl+C per uscire)...")
     reader = IMUReader()
     reader.start()
     try:
