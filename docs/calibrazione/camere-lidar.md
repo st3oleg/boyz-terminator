@@ -14,7 +14,7 @@ Le due EMEET USB sono visibili in regia e dispongono di preset immagine. L'OV564
 
 Il test separato è in `tests/test_lidar.py`. Verifica il modello e il montaggio effettivi. L'altezza di circa **74 cm** è riferita e va rimisurata.
 
-1. Misura da terra la quota del piano di scansione e la posa rispetto al telaio. Con il test 2D del progetto, confronta distanze riportate con bersagli misurati a più distanze e angoli, incluso il centro davanti al muso. [Prova LiDAR](../../README.md#mappa-2d-del-lidar)
+1. Misura da terra la quota del piano di scansione e la posa rispetto al telaio. Con il test 2D del progetto, confronta distanze riportate con bersagli misurati a più distanze e angoli, incluso il centro davanti al muso. [Prova LiDAR](../../README_boyz-terminator-main.md#mappa-2d-del-lidar)
 2. Registra l'errore angolare e di distanza, la ripetibilità e la zona minima leggibile. Verifica quali oggetti bassi restano sotto il piano di scansione. Conserva schermate e misure dei bersagli. Esegui le prove di visibilità con oggetti inanimati.
 3. Per integrare LiDAR e camere, misura la posa relativa e verifica l'allineamento su bersagli comuni. Associa timestamp coerenti alle misure. La procedura di integrazione e validazione è un lavoro futuro. [Analisi dei gap](../gap-visione-lidar-fusione.md)
 

@@ -106,7 +106,7 @@ Il profilo imposta crociera a **0,27 m/s**, limite GNSS a **0,50 m/s**, tetto a 
 
 Nel progetto Webots è presente `worlds/Fix_1_test.wbt`, con GPS WGS84 e IMU attivi sul modello del rover. Il controller `fix1_pure_pursuit` carica la traccia `controllers/rover_bridge/missions/Fix_1.json` e riusa `modules/pure_pursuit.py` dal repository Rover. Il ricevitore simulato aggiorna il GPS a 1 Hz. Il controller registra log JSONL con errore laterale, flag di correzioni e comandi/setpoint motore Webots in `controllers/rover_bridge/runs/`.
 
-In questa simulazione i punti `FIX` rappresentano soltanto che le correzioni sono considerate disponibili: Webots non riproduce il flusso RTCM binario e non apre una connessione NTRIP. I setpoint dei motori simulati e i parametri di crociera non sono potenze né velocità calibrate del rover reale. Per aprire il mondo e usare i controlli, seguire il [README Webots](../../webots/README.md).
+In questa simulazione i punti `FIX` rappresentano soltanto che le correzioni sono considerate disponibili: Webots non riproduce il flusso RTCM binario e non apre una connessione NTRIP. I setpoint dei motori simulati e i parametri di crociera non sono potenze né velocità calibrate del rover reale. Per aprire il mondo e usare i controlli, seguire il [README Webots](../../webots/README_webots.md).
 
 ## File coinvolti
 

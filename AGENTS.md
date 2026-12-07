@@ -8,7 +8,7 @@ Se il prompt indica un file, parti da quello e usa `rg` e `git diff -- <file>` p
 
 - Il repository contiene il software del Rover: telemetria, teleoperazione, GNSS/RTK, IMU, motori, video, geofence e riproduzione supervisionata delle tracce.
 - `telemetry_server.py` integra il server; `modules/` contiene la logica riutilizzabile; `static/` contiene l'interfaccia; `tests/` comprende sia test senza hardware sia programmi che azionano dispositivi fisici.
-- Leggi `README.md` e i documenti pertinenti in `docs/` prima di modificare il comportamento. Distingui sempre funzionalità implementate, simulazioni, prove sul Raspberry e funzioni ancora proposte.
+- Leggi `README_boyz-terminator-main.md` e i documenti pertinenti in `docs/` prima di modificare il comportamento. Distingui sempre funzionalità implementate, simulazioni, prove sul Raspberry e funzioni ancora proposte.
 
 ## Priorità e metodo di lavoro
 
@@ -22,7 +22,7 @@ Se il prompt indica un file, parti da quello e usa `rg` e `git diff -- <file>` p
 ## Sicurezza del Rover
 
 - Conserva un comportamento di arresto sicuro in caso di dati assenti, obsoleti o incoerenti. Non aggirare controlli su GNSS FIX, RTCM, IMU, geofence, margini di arresto, comando dell'operatore o arresto fisico per far funzionare una prova.
-- L'autonomia deve restare entro un geofence locale valido e verificato. Fuori dai perimetri autorizzati è ammesso solo il comando manuale, secondo il requisito descritto in `docs/README.md`.
+- L'autonomia deve restare entro un geofence locale valido e verificato. Fuori dai perimetri autorizzati è ammesso solo il comando manuale, secondo il requisito descritto in `docs/README_boyz-terminator-main-docs.md`.
 - Non trattare un geofence salvato nel browser come autorizzazione al movimento. Prima della trazione verifica i dati disponibili a bordo e i margini rispetto all'ingombro del veicolo, all'errore di posizione e alla distanza di arresto.
 - Non presentare l'anteprima web o una simulazione come collaudo fisico. La riproduzione da terminale è sperimentale e supervisionata; consulta `docs/riproduzione-traccia.md` per stato e prerequisiti aggiornati.
 - Non eseguire programmi che azionano motori, lame o altri attuatori senza una richiesta esplicita e le condizioni di sicurezza della prova. Distingui i test unitari senza hardware dagli script di prova in `tests/`.

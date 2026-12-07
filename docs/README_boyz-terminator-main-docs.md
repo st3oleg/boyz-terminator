@@ -4,7 +4,7 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 
 ## Documenti
 
-- [Calibrazione e collaudo del Rover](calibrazione/README.md), con inventario, prove già documentate e schede per orientamento, GNSS, camere, LiDAR, trazione e arresto.
+- [Calibrazione e collaudo del Rover](calibrazione/README_calibrazione.md), con inventario, prove già documentate e schede per orientamento, GNSS, camere, LiDAR, trazione e arresto.
 
 - Prima prova ad anello del 2 dicembre 2026 e versioni Git di riferimento. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
@@ -42,4 +42,34 @@ Per il requisito attuale Base LC29H-BS / Rover LC29H-DA, fare riferimento a [Arc
 
 L'[Hub Ubuntu](hub-ubuntu.md) conserva i dati e serve la dashboard sul PC dell'operatore. La teleoperazione browser→Rover e il flusso RTCM Base→Rover restano diretti. Le misure di latenza della [fase 1](fase-1-hub-ubuntu.md) restano da acquisire. La [fase 2](fase-2-hub-ubuntu.md) descrive l'avvio con dati simulati. Per installare il servizio sull'HP, collegare la Base e registrare il Rover, usa il [repository HP-linux](https://github.com/st3oleg/HP-linux). Il checkout Rover include `modules/hub_reporter.py`, `modules/hub_outbox.py` e il test `tests/test_hub_outbox.py`. La presenza di questi file documenta l'integrazione nel codice locale. L'invio dal Raspberry richiede configurazione e una verifica sul dispositivo.
 
-Il nucleo geometrico in `modules/pure_pursuit.py` è condiviso da Webots, anteprima e controllore da terminale. La simulazione della traccia `Fix_1` è descritta nel [README Webots](../../webots/README.md). Per trim e curva di calibrazione consultare [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md). Per i risultati della verifica RTK consultare [Analisi e verifica GPS RTK](gap_analisi_risoluzione_GPSRTK.md).
+Il nucleo geometrico in `modules/pure_pursuit.py` è condiviso da Webots, anteprima e controllore da terminale. La simulazione della traccia `Fix_1` è descritta nel [README Webots](../../webots/README_webots.md). Per trim e curva di calibrazione consultare [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md). Per i risultati della verifica RTK consultare [Analisi e verifica GPS RTK](gap_analisi_risoluzione_GPSRTK.md).
+
+## Navigazione per l’IA
+
+Per le operazioni attuali parti da [Riproduzione traccia](riproduzione-traccia.md), [Video e telemetria](video-telemetria-e-rete.md) o [Analisi RTK](gap_analisi_risoluzione_GPSRTK.md). Per lo stato delle prove consulta **calibrazione** e [Codice 0](codice-0-inizio-dicembre.md). Per requisiti e proposte apri [Specifica e piano](specifica-e-piano.md), [Piano di unificazione](piano-unificazione-rilievo.md) o [Visione e LiDAR](gap-visione-lidar-fusione.md).
+
+[Indice della cartella superiore](../README_boyz-terminator-main.md).
+
+## Inventario della cartella
+
+### Sottocartelle
+
+- [calibrazione/](calibrazione/README_calibrazione.md)
+
+### File
+
+- [analisi-codice.md](analisi-codice.md)
+- [architettura-rtk-base-rover.md](architettura-rtk-base-rover.md)
+- [calibrazione-motori-e-tracce.md](calibrazione-motori-e-tracce.md)
+- [codice-0-inizio-dicembre.md](codice-0-inizio-dicembre.md)
+- [fase-1-hub-ubuntu.md](fase-1-hub-ubuntu.md)
+- [fase-2-hub-ubuntu.md](fase-2-hub-ubuntu.md)
+- [fattibilita-efficacia.md](fattibilita-efficacia.md)
+- [gap-visione-lidar-fusione.md](gap-visione-lidar-fusione.md)
+- [gap_analisi_risoluzione_GPSRTK.md](gap_analisi_risoluzione_GPSRTK.md)
+- [hub-ubuntu.md](hub-ubuntu.md)
+- [piano-unificazione-rilievo.md](piano-unificazione-rilievo.md)
+- [riproduzione-traccia.md](riproduzione-traccia.md)
+- [specifica-e-piano.md](specifica-e-piano.md)
+- [video-telemetria-e-rete.md](video-telemetria-e-rete.md)
+- [witmotion-wt9011dcl-raspberry.md](witmotion-wt9011dcl-raspberry.md)

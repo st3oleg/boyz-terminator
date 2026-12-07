@@ -168,3 +168,37 @@ L'[hub su PC Ubuntu](docs/hub-ubuntu.md) conserva i dati dei dispositivi in Post
 La pagina statica in `static/` è pubblicabile su Netlify tramite `netlify.toml`. Impostare `apiBaseUrl` in `static/runtime-config.js` a un endpoint HTTPS della Base raggiungibile dal browser Tailscale. Netlify da solo non rende pubbliche le API private Tailscale; per accesso senza VPN servirà un endpoint relay autenticato.
 
 Il Rover usa le variabili `BASE_TAILSCALE_HOST`, `BASE_RTCM_PORT` (predefinita `5000`), `BASE_API_URL` e `BASE_API_TOKEN` per collegamento RTCM e uplink. Non inserire il token nel frontend o nel repository.
+
+## Navigazione per l’IA
+
+Per l’avvio e le API parti da [telemetry_server.py](telemetry_server.py). Per una modifica mirata apri l’indice di **modules**, **static** o **deploy**. Per soglie e stato delle prove apri l’indice di **docs** e consulta [AGENTS.md](AGENTS.md) prima di intervenire sul Rover.
+
+[Indice della cartella superiore](../README_Terminator.md).
+
+## Inventario della cartella
+
+### Sottocartelle
+
+- [deploy/](deploy/README_deploy.md)
+- [docs/](docs/README_boyz-terminator-main-docs.md)
+- [Geofencing/](Geofencing/README_Geofencing.md)
+- [hub/](hub/README_boyz-terminator-main-hub.md)
+- [missions/](missions/README_boyz-terminator-main-missions.md)
+- [modules/](modules/README_modules.md)
+- [schemas/](schemas/README_boyz-terminator-main-schemas.md)
+- [static/](static/README_static.md)
+- [tests/](tests/README_tests.md)
+- [tools/](tools/README_boyz-terminator-main-tools.md)
+
+### File
+
+- [.gitignore](.gitignore)
+- [AGENTS.md](AGENTS.md)
+- [netlify.toml](netlify.toml)
+- [profilo_guida.json](profilo_guida.json)
+- [telemetry_server.py](telemetry_server.py)
+
+### Cartelle di servizio
+
+- [.git/](.git/) contiene metadati o file generati localmente.
+- [__pycache__/](__pycache__/) contiene metadati o file generati localmente.

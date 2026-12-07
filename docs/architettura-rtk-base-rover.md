@@ -16,7 +16,7 @@ L'HP Ubuntu ospita **Hub dispositivi**. La distribuzione via Netlify/API Base de
 | Rover → `POST /api/rover` sulla Base | Invia la telemetria Rover alla Base con `BASE_API_TOKEN`. In una prova è stato registrato HTTP 401 per questo uplink mentre il flusso TCP RTCM continuava. |
 | Rover → `POST /api/v1/events` sull'HP | Integrazione opzionale via HTTPS con `ROVER_HUB_URL`, `ROVER_HUB_DEVICE_ID` e `ROVER_HUB_TOKEN`. Invia lo stato circa ogni 10 s e gli indici delle missioni tramite coda SQLite locale. |
 
-La ripartenza dall'Hub e il FIX stabile da fermo sono stati confermati dall'operatore. La causa del precedente FLOAT persistente resta aperta. Per installare il socket e ripetere la prova, segui il [README Rover](../README.md#avvio-su-richiesta-dallhub) e la [guida diagnostica](gap_analisi_risoluzione_GPSRTK.md#verifica-del-27-novembre-2026).
+La ripartenza dall'Hub e il FIX stabile da fermo sono stati confermati dall'operatore. La causa del precedente FLOAT persistente resta aperta. Per installare il socket e ripetere la prova, segui il [README Rover](../README_boyz-terminator-main.md#avvio-su-richiesta-dallhub) e la [guida diagnostica](gap_analisi_risoluzione_GPSRTK.md#verifica-del-27-novembre-2026).
 
 ## Aggiornamento dal campo, 20–23 novembre 2026
 
@@ -123,7 +123,7 @@ Variabili Rover previste: `BASE_TAILSCALE_HOST`, `BASE_RTCM_PORT` (default `5000
 
 - `../boyz-antenna-main/base_manager.py`: lettore RTCM/NMEA, inoltro TCP, API `GET /api/state` e `POST /api/rover`, posizione Base da RTCM 1005/1006 e archivio SQLite.
 - `../boyz-antenna-main/base.service`: unità systemd da copiare e abilitare sul Raspberry Base.
-- `../boyz-antenna-main/README.md`: installazione e variabili d'ambiente Base.
+- `../boyz-antenna-main/README_boyz-antenna-main.md`: installazione e variabili d'ambiente Base.
 
 La Base richiede `ROVER_API_TOKEN` per POST Rover e `ALLOWED_ORIGINS` per le origini browser consentite. Il DB locale predefinito è `/home/antenna/Documents/base_state.sqlite3`. Sul Raspberry Base sono state osservate risposte da `GET /api/state` e la distribuzione di correzioni RTCM su TCP 5000. La corrispondenza byte per byte con il clone locale resta da verificare.
 

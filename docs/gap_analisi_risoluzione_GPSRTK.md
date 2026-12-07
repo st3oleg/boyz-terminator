@@ -30,7 +30,7 @@ Queste prove dimostrano la ricezione di correzioni RTCM valide e un RTK FIX ripo
 
 La missione `missions/Fix_1.json` contiene 86 punti segnalati dall'utente come acquisiti tutti in `FIX`. È stata copiata in `webots/controllers/rover_bridge/missions/Fix_1.json` per una simulazione offline con GPS/IMU e motori Webots. Nella simulazione l'etichetta FIX della traccia rappresenta disponibilità di correzioni: Webots non riceve RTCM binario né parla NTRIP.
 
-La traccia precede il salvataggio delle potenze motore e quindi non è utilizzabile per stimare la curva comando/velocità. Le nuove prove con campi motore e trim zero sono descritte in [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md). Il modulo Pure Pursuit condiviso calcola la geometria; Webots usa attuatori simulati, mentre `modules/follow_route.py` passa comandi sperimentali al driver reale in una prova supervisionata. I dettagli operativi della simulazione sono nel [README Webots](../../webots/README.md).
+La traccia precede il salvataggio delle potenze motore e quindi non è utilizzabile per stimare la curva comando/velocità. Le nuove prove con campi motore e trim zero sono descritte in [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md). Il modulo Pure Pursuit condiviso calcola la geometria; Webots usa attuatori simulati, mentre `modules/follow_route.py` passa comandi sperimentali al driver reale in una prova supervisionata. I dettagli operativi della simulazione sono nel [README Webots](../../webots/README_webots.md).
 
 ## Nota importante su NTRIP
 

@@ -32,3 +32,19 @@ Inventario e stato al 4 dicembre 2026. Usa queste schede per registrare i valori
 4. Completa le prove supervisionate di trazione, arresto e margine dal geofence. Conserva gli esiti prima del successivo collaudo di riproduzione.
 
 Per ogni prova annota data, operatore, commit, assetto del montaggio, condizioni del terreno o della luce, riferimento usato, misura con unità ed esito. Conserva il file originale dei dati o il log insieme ai parametri risultanti. Registra come **da verificare** le prove per cui manca un riferimento indipendente.
+
+
+## Navigazione per l’IA
+
+Scegli una scheda in base al sottosistema. Per il magnetometro e la prua apri [orientamento.md](orientamento.md). Per i dati motori e il profilo PWM apri anche [Calibrazione motori e tracce](../calibrazione-motori-e-tracce.md).
+
+[Indice della cartella superiore](../README_boyz-terminator-main-docs.md).
+
+## Inventario della cartella
+
+### File
+
+- [camere-lidar.md](camere-lidar.md)
+- [gnss-rtk.md](gnss-rtk.md)
+- [orientamento.md](orientamento.md)
+- [trazione-sicurezza.md](trazione-sicurezza.md)
