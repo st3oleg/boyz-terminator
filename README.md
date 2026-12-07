@@ -94,7 +94,7 @@ Il programma calcola la velocità dallo spostamento tra posizioni GNSS consecuti
 
 La prima prova ad anello è stata riportata il **2 dicembre 2026, nel pomeriggio**. Gli hash HP e Rover, gli orari dei push e il confine tra il giro osservato e le modifiche successive sono nel riferimento [Codice 0 di inizio dicembre](docs/codice-0-inizio-dicembre.md).
 
-La pagina **Riproduzione** dell'HP permette di scegliere o modificare una missione, misurare l'orientamento, validare la posa e avviare o riprendere la guida. Il Raspberry applica Pure Pursuit, il profilo motori e i controlli di arresto. La [guida di riproduzione](docs/riproduzione-traccia.md) descrive i passaggi, le soglie e la diagnosi.
+La pagina **Riproduzione** dell'HP permette di scegliere o modificare una missione, validare posa e bussola a Rover fermo, agganciare la traccia dalla posa attuale e avviare o riprendere la guida. Il Raspberry applica Pure Pursuit, il profilo motori e i controlli di arresto. La [guida di riproduzione](docs/riproduzione-traccia.md) descrive i passaggi, le soglie e la diagnosi.
 
 Il controllore da terminale `modules.follow_route` usa lo stesso profilo `profilo_guida.json` e ha una procedura e soglie proprie. L'esempio seleziona il tratto in avanti di `MappaComandoGiusta_1795443596.json` fino al punto 46. [Controllore locale sul Raspberry](docs/riproduzione-traccia.md#controllore-locale-sul-raspberry)
 

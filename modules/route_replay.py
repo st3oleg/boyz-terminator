@@ -335,7 +335,7 @@ class RouteReplay:
                 goal_radius_m=0.5, measured_heading_deg=None, require_compass=False, entry_extension_m=0, ordered=None,
                 adaptive=False, cross_limit_m=0.8, allow_pivot=False,
                 pivot_target=None, pivot_threshold_deg=90, initial_window_m=0):
-        """Calculate the target after checking the pose and the route geometry."""
+        """Check pose and geometry before choosing a target. A None limit reports cross-track error only."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
                   "goal_distance_m": None, "heading_source": None}
@@ -345,12 +345,14 @@ class RouteReplay:
         for name in ("rtk", "rtcm"):
             if not checks[name]["ok"]:
                 result["reason"] = checks[name]["detail"]
+                result["confirmation"] = name
                 return result
         try:
             x, y = latlon_to_local_xy(_finite(lat, "lat"), _finite(lon, "lon"), self.origin_lat, self.origin_lon)
         except ValueError as exc:
             result["reason"] = str(exc)
             checks["rtk"] = {"ok": False, "detail": str(exc)}
+            result["confirmation"] = "rtk"
             return result
         try:
             if require_compass:
@@ -387,6 +389,7 @@ class RouteReplay:
         result["boundary_clearance_m"] = round(clearance, 3)
         if clearance < self.margin_m:
             result["reason"] = "Rover fuori geofence o troppo vicino al bordo"
+            result["confirmation"] = "fence"
             return result
         if ordered is None:
             cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
@@ -405,9 +408,10 @@ class RouteReplay:
                 behind = tuple(a - (b - a) * entry_extension_m / length for a, b in zip(start, ahead))
                 cross = min(cross, _distance_to_segment(pose, behind, start))
         result["cross_track_error_m"] = round(cross, 3)
-        if cross > cross_limit_m:
+        if cross_limit_m is not None and cross > cross_limit_m:
             limit = f"{cross_limit_m:g}".replace(".", ",")
             result["reason"] = f"Errore laterale oltre {limit} m"
+            result["confirmation"] = "cross_track"
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)

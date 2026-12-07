@@ -70,7 +70,8 @@ def measured_heading(samples):
     return math.degrees(math.atan2(north, east)), last
 
 
-def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None, use_compass=False, join_nearby=False):
+def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None, use_compass=False,
+                   join_nearby=False, confirm_faults=False):
     if checks is None:
         checks = {}
     with check(checks, "fence", "Perimetro selezionato uguale al geofence del Rover"):
@@ -88,7 +89,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
                              resume_from_m=resume_from_m, gnss_heading_only=True, use_compass=use_compass,
-                             join_nearby=join_nearby)
+                             join_nearby=join_nearby, confirm_faults=confirm_faults)
 
 
 def build_route(data, local_fence, clearance):
@@ -555,7 +556,8 @@ class WebReplay:
                 raise RouteStop("Misura prima l’orientamento GNSS")
         follower = await asyncio.to_thread(build_follower, data, reference, self.profile_path,
                                            self.fence_path, session.checks, resume_from_m=progress,
-                                           use_compass=self.use_compass, join_nearby=join_nearby)
+                                           use_compass=self.use_compass, join_nearby=join_nearby,
+                                           confirm_faults=self.use_compass)
         if self.owns_motors or generation != self.stop_generation:
             raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
         run_seconds = follower.run_seconds
@@ -591,7 +593,7 @@ class WebReplay:
         run_log = None
         last_snapshot = None
         last_command = (0, 0)
-        session.guidance_input = session.guidance_frame = None
+        session.guidance_input = session.guidance_frame = session.drive_alert = None
         reason = "Validazione scaduta. Verifica di nuovo la posa" if validation else "Attesa avvio scaduta"
         try:
             await session.status("ready", "Pronto. Premi Avvia riproduzione",
@@ -626,6 +628,9 @@ class WebReplay:
                     command, plan = follower.step(*snapshot, tick, tick - last_step)
                     self.drive(*command)
                     last_command = command
+                    session.drive_alert = plan.get("alert")
+                    if view_task is None:
+                        view_task = asyncio.create_task(self.publish_guidance(session))
                     gps, imu, rtcm, now = snapshot
                     if run_log is not None:
                         run_log.sample("sample", lat=gps["lat"], lon=gps["lon"], fix_timestamp=gps["last_update"],
@@ -637,9 +642,7 @@ class WebReplay:
                         heading = follower.heading_deg(imu) % 360
                         session.guidance_input = (follower.ordered, follower.ordered.progress, pose, heading,
                                                   follower.route.path if follower.approaching else None, plan)
-                        if view_task is None:
-                            view_task = asyncio.create_task(self.publish_guidance(session))
-                    if (session.replay_input is not None and follower.ordered is not None
+                    if (not plan.get("paused") and session.replay_input is not None and follower.ordered is not None
                             and not (follower.join_progress_m is not None
                                      and (follower.approaching or plan.get("join_turn")))):
                         # A new join has no completed section until the connector ends.
@@ -718,8 +721,15 @@ class WebReplay:
             print(f"[REPLAY] Invio presenza interrotto: {type(exc).__name__}", flush=True)
 
     async def publish_guidance(self, session):
-        previous = None
+        previous = previous_alert = None
         while True:
+            alert = session.drive_alert
+            if alert != previous_alert:
+                previous_alert = alert
+                try:
+                    await session.status("drive_alert", alert or "")
+                except (ConnectionError, asyncio.TimeoutError):
+                    return
             sample = session.guidance_input
             if sample is not None and sample is not previous:
                 previous = sample

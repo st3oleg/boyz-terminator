@@ -262,6 +262,22 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.checks["orientation"]["ok"])
         self.assertIsNone(self.replay.owner)
 
+    def test_join_connector_reports_lateral_error_without_stopping(self):
+        self.lateral = 8.0
+        gps, _, rtcm, now = self.snapshot()
+        gps["lon"] = self.longitude_at(7.0)
+        imu = {"source": "WT9011DCL", "heading_deg": 180, "last_update": now}
+        reference = (-90, {**gps, "fix_timestamp": gps["last_update"]})
+        follower = build_follower(self.session.replay_input, reference, self.replay.profile_path,
+                                  self.replay.fence_path, use_compass=True, join_nearby=True)
+        follower.align(gps, imu, rtcm, now)
+
+        displaced = {**gps, "lat": gps["lat"] - math.degrees(2 / EARTH_RADIUS_M),
+                     "lon": self.longitude_at(8.4), "last_update": now + 0.1}
+        _, plan = follower.step(displaced, {**imu, "last_update": now + 0.2}, rtcm, now + 0.2, 1, 0.2)
+        self.assertEqual(plan["phase"], "raccordo")
+        self.assertGreater(plan["cross_track_error_m"], 1.0)
+
     def test_perpendicular_join_turns_left_or_right_with_one_motor(self):
         self.replay.use_compass = True
         for side, departure, stopped_motor in [(1, 180, 0), (-1, 0, 1)]:
@@ -290,6 +306,10 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                 cmd, plan = follower.step(near, sample(90, now + 0.8), rtcm, now + 0.8, 1.6, 0.2)
                 self.assertEqual(plan["phase"], "traccia")
                 self.assertTrue(all(pct > 0 for pct in cmd))
+                off_track = {**near, "lat": self.latitude + math.degrees(side * 3.4 / EARTH_RADIUS_M),
+                             "last_update": now + 1.0}
+                with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 1 m"):
+                    follower.step(off_track, sample(90, now + 1.0), rtcm, now + 1.0, 1.8, 0.2)
 
     def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
         snapshot = self.snapshot()
