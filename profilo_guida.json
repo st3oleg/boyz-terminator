@@ -9,7 +9,7 @@
   "max_speed_mps": 0.50,
   "rmc_slowdown_start_mps": 1.50,
   "rmc_stop_mps": 2.0,
-  "clearance_m": 10.0,
+  "clearance_m": 1.0,
   "motor_calibration": {
     "track_width_m": 0.68,
     "left_curve": [[0.0, 0], [0.271, 40], [0.448, 50], [0.625, 60], [0.868, 70]],

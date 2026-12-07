@@ -114,7 +114,7 @@ Per un controllo adattativo, le curve danno il comando iniziale. Lo yaw aggiorna
 
 Il **2 dicembre 2026 alle 15:39:47** il kernel del Raspberry ha registrato sottotensione. `vcgencmd get_throttled` ha restituito `0x50000`, che indica sottotensione e throttling avvenuti da quando il Raspberry è stato acceso. Il rilevatore è sul Raspberry e monitora la sua alimentazione a 5 V. Per isolare la causa, confronta la tensione al Raspberry, all'ingresso del suo convertitore e ai morsetti di alimentazione del driver durante il disturbo. Prima di scegliere la capacità, misura ampiezza e durata del calo, corrente del carico e limiti del convertitore. [Rilevamento della sottotensione](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) · [Flag di get_throttled](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled)
 
-Il profilo imposta crociera a **0,27 m/s**, limite GNSS a **0,50 m/s**, tetto a **70% PWM per lato** e margine geofence a **10 m**. Sono parametri per il collaudo supervisionato. Comandi e stato della prova sono nella [guida di riproduzione](riproduzione-traccia.md#controllore-locale-sul-raspberry).
+Il profilo imposta crociera a **0,27 m/s**, limite GNSS a **0,50 m/s**, tetto a **70% PWM per lato** e margine geofence a **1 m**. Sono parametri per il collaudo supervisionato. Comandi e stato della prova sono nella [guida di riproduzione](riproduzione-traccia.md#controllore-locale-sul-raspberry).
 
 ## Simulazione Webots su Fix_1
 
