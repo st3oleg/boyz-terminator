@@ -2,7 +2,7 @@
 
 **Aggiornato:** 2 dicembre 2026. Le misure del 23 novembre restano il riferimento del profilo attuale.
 
-**Stato:** dopo la riparazione delle ruote sono stati registrati tre passaggi manuali in avanti con RTK FIX. Le misure a 30% e 50% sono alla base di `profilo_guida.json`. Il profilo è sperimentale e la risposta in guida automatica deve ancora essere verificata sul Rover fisico.
+**Stato.** Il profilo sperimentale usa le acquisizioni RTK FIX dei rettilinei al 40%, 50%, 60% e 70%, in avanti e in retromarcia. La risposta in guida automatica va verificata sul Rover fisico.
 
 ## Trim differenziale
 
@@ -68,6 +68,16 @@ Il watchdog della teleoperazione azzera i comandi dopo **2,6 s** senza heartbeat
 
 Il 2 dicembre l'operatore ha riportato le acquisizioni `cal_50_avanti`, `cal_50_indietro`, `cal_90_avanti` e `cal_90_indietro`. Ha osservato che il motore sinistro a volte restava fermo. Le acquisizioni vanno analizzate prima di cambiare il profilo e il gradino al 90% è fuori dal tetto del profilo attuale. Durante il passaggio al manuale dopo il giro ad anello, la causa individuata dall'operatore era la sicura fisica ancora inserita. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
+Il **7 dicembre 2026** l'operatore ha osservato che sull'erba il Rover in genere resta fermo sotto **40% PWM**. Nei tratti di calibrazione sull'erba usa il **40%** come primo gradino da verificare. Il vecchio punto al **30%** è storico e non va usato come comando stabile di marcia su questo fondo. Registra se ciascun lato riesce a partire da fermo e a mantenere il moto. Annota eventuali stalli, slittamenti o variazioni del fondo.
+
+| Prova | Nome | Dati da conservare |
+| --- | --- | --- |
+| Rettilineo in avanti | `cal_40_avanti`, `cal_50_avanti` | JSON originale, FIX, PWM effettivi SX/DX, tempo, spostamento e deriva. |
+| Rettilineo indietro | `cal_40_indietro`, `cal_50_indietro` | Stessi dati. Usa una registrazione nuova se una ruota si è fermata nella precedente. |
+| Rotazione nei due versi | `cal_dx-40_sx+40`, `cal_dx+40_sx-40` se questi sono i valori effettivi | PWM firmati, yaw WT9011DCL, FIX e spostamento del telaio. Torna a zero tra i due versi. I nomi al 50% descrivono un eventuale secondo gradino, dopo una prova controllata al 40%. |
+
+Esegui le prove manuali in area libera, con apparato di taglio scollegato e arresto fisico accessibile. Le rotazioni verificano verso, velocità angolare e spostamento del telaio. Per comporre le curve delle singole ruote usa misure per lato oppure stime da rettilinei con posizione, yaw e carreggiata reale. Il CSV diagnostico qui sotto raggruppa i rettilinei per comando e stima la velocità del telaio. Esclude i comandi opposti delle rotazioni.
+
 `tools/analyze_motor_calibration.py` crea un CSV diagnostico con velocità mediana, minima e massima per livello motore. Calcola la velocità dallo spostamento fra posizioni GNSS consecutive e dai timestamp del fix; non usa la velocità istantanea del ricevitore.
 
 Sono usati solo intervalli con:
@@ -83,7 +93,7 @@ Procedura per acquisire i dati:
 1. Caricare i file software aggiornati sul Rover e riavviare il server.
 2. In area aperta e sicura, con apparato di taglio disabilitato, attendere un FIX stabile.
 3. Impostare trim `0%` e dry-run spento; registrare una missione nuova.
-4. Percorrere tratti rettilinei separati ai diversi gradini nominali (20%, poi incrementi di 10%). In Autopilota un tocco imposta subito un gradino. Dopo 0,3 s dall'ultimo cambio della richiesta, il Rover passa dall'uscita attuale al nuovo comando con una rampa di 1 s. Mantieni ogni gradino stabile per alcuni secondi e registra separatamente il verso inverso. **Spazio** e **STOP** annullano il comando in attesa e arrestano la trazione immediatamente al ricevimento del comando.
+4. Percorri tratti rettilinei separati ai gradini concordati. Sul fondo erboso di questa prova parti dal 40%. In Autopilota un tocco imposta subito un gradino. Dopo 0,3 s dall'ultimo cambio della richiesta, il Rover passa dall'uscita attuale al nuovo comando con una rampa di 1 s. Mantieni ogni gradino stabile per alcuni secondi e registra separatamente il verso inverso. **Spazio** e **STOP** annullano il comando in attesa e arrestano la trazione immediatamente al ricevimento del comando.
 5. Fermare e salvare la missione. Copiare il JSON sul PC o eseguire lo script direttamente sul Rover:
 
 ```bash
@@ -96,11 +106,15 @@ Se il campo presenta molte buche, scegliere prima un rettilineo il più possibil
 
 ## Profilo per Pure Pursuit
 
-`profilo_guida.json` contiene i punti `[m/s, PWM %]` a 0%, 30% e 50% per ciascun lato. Il controllore da terminale interpola le curve, applica una rampa di 20 punti percentuali al secondo e passa i comandi a `MotorDriver`. Il trim della dashboard resta nella configurazione della teleoperazione. Nel controllore la risposta diversa dei due lati è rappresentata direttamente dalle due curve.
+`profilo_guida.json` contiene quattro curve con punti `[m/s, PWM %]` a 0%, 40%, 50%, 60% e 70%, una per lato e verso. I punti sono stime dai rettilinei, ottenute proiettando lo spostamento GNSS lungo l'asse del telaio e combinandolo con la velocità angolare IMU. Il calcolo usa 0,68 m di carreggiata e corregge la posizione dell'antenna, centrata lateralmente e arretrata di 5 cm. Il controllore da terminale interpola le curve e applica una rampa di 20 punti percentuali al secondo. I JSON originali sono nell’archivio Registrazioni dell’HP. La copia locale è in `missions/calibrazioni-hp/` e i nomi dei file sono in `calibration_sources`.
+
+Al 40%, le due prove a ruota singola hanno prodotto rispettivamente 3,46 °/s con SX attiva e 4,95 °/s con DX attiva. La media dei moduli è 4,20 °/s. Nello stesso verso della prova con SX attiva, la prova con SX +40% e DX −40% ha dato 2,35 °/s. La media tra queste due configurazioni è 2,91 °/s, calcolata prima di arrotondare. Queste medie descrivono le prove e restano riferimenti diagnostici. Peso, pendenza, buche ed erba possono cambiare la risposta da un tratto all'altro.
+
+Per un controllo adattativo, le curve danno il comando iniziale. Lo yaw aggiornato permette di correggere la rotazione misurata e ogni nuovo fix RTK permette di correggere avanzamento e scostamento dalla traccia. Le correzioni vanno limitate e sospese quando le misure sono vecchie, incoerenti o indicano uno stallo.
 
 Il **2 dicembre 2026 alle 15:39:47** il kernel del Raspberry ha registrato sottotensione. `vcgencmd get_throttled` ha restituito `0x50000`, che indica sottotensione e throttling avvenuti da quando il Raspberry è stato acceso. Il rilevatore è sul Raspberry e monitora la sua alimentazione a 5 V. Per isolare la causa, confronta la tensione al Raspberry, all'ingresso del suo convertitore e ai morsetti di alimentazione del driver durante il disturbo. Prima di scegliere la capacità, misura ampiezza e durata del calo, corrente del carico e limiti del convertitore. [Rilevamento della sottotensione](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) · [Flag di get_throttled](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled)
 
-Il profilo imposta crociera a **0,27 m/s**, limite GNSS a **0,50 m/s**, tetto a **50% PWM per lato** e margine geofence a **2 m**. Sono parametri iniziali per il collaudo supervisionato. Le curve non coprono la retromarcia. Comandi e stato della prova sono nella [guida di riproduzione](riproduzione-traccia.md#controllore-locale-sul-raspberry).
+Il profilo imposta crociera a **0,27 m/s**, limite GNSS a **0,50 m/s**, tetto a **70% PWM per lato** e margine geofence a **10 m**. Sono parametri per il collaudo supervisionato. Comandi e stato della prova sono nella [guida di riproduzione](riproduzione-traccia.md#controllore-locale-sul-raspberry).
 
 ## Simulazione Webots su Fix_1
 

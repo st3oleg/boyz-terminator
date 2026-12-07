@@ -18,7 +18,7 @@ from modules.geofence_store import load_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.route_replay import MAX_FIX_AGE_S, MotorCalibration, OrderedRoute, RouteReplay, _finite, load_mission, sample_age, sensor_checks
 
-from modules.witmotion import compass_heading
+from modules.witmotion import MAX_AGE_S as COMPASS_MAX_AGE_S, compass_heading
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,7 @@ RESUME_JOIN_RADIUS_M = 0.5
 NEARBY_JOIN_SEARCH_RADIUS_M = 20.0
 JOIN_ALIGNMENT_DEG = 20
 JOIN_TURN_MAX_SECONDS = 15
+JOIN_TURN_PREDICTION_DEG_PER_S = 3.05
 
 
 class RouteStop(Exception):
@@ -293,8 +294,8 @@ class RoverFollower:
         self.motors = MotorCalibration(**motor_profile)
         self.allow_pivot = (adaptive and (use_compass or not self.gnss_heading_only)
                             and self.motors.reverse_curves is not None)
-        if self.motors.max_pct > 50 or self.motors.ramp_pct_per_s < 5:
-            raise ValueError("La prova richiede limite PWM al massimo 50% e rampa di almeno 5%/s")
+        if self.motors.max_pct > 70 or self.motors.ramp_pct_per_s < 5:
+            raise ValueError("La prova richiede limite PWM al massimo 70% e rampa di almeno 5%/s")
         self.yaw_offset = None
         self.previous = (0, 0)
         self.progress_pose = None
@@ -601,6 +602,8 @@ class RoverFollower:
             yaw = self.heading_deg(imu)
             if result.get("join_turn"):
                 bearing_error = angle_delta(self.join_arrival_heading - yaw)
+                if abs(bearing_error) > JOIN_ALIGNMENT_DEG:
+                    self._predict_join_turn(result, pose, yaw, now, imu)
             return self._pivot_step(result, bearing_error, pose, yaw, tick, elapsed, speed_ceiling)
         if not self.approaching:
             self.join_arrival_heading = None
@@ -716,6 +719,27 @@ class RoverFollower:
         if not isinstance(epoch, (int, float)) or not 0 <= epoch < SECONDS_PER_DAY:
             raise RouteStop("Ora GNSS del FIX assente o non valida", confirmation="fix_clock")
         return epoch
+
+    def _predict_join_turn(self, result, pose, yaw, now, imu):
+        """Report a short forecast anchored to the measured heading and GNSS pose."""
+        left, right = self.previous
+        if self.pivot_start is None or not ((left > 0 and right == 0) or (right > 0 and left == 0)):
+            return
+        age = sample_age(now, imu.get("last_update"))
+        if age is None or not 0 <= age < COMPASS_MAX_AGE_S:
+            return
+        rate = math.copysign(JOIN_TURN_PREDICTION_DEG_PER_S, right - left)
+        horizon = min(PERIOD_S, COMPASS_MAX_AGE_S - age)
+        heading = yaw + rate * age
+        next_heading = heading + rate * horizon
+        start, end = map(math.radians, (heading, next_heading))
+        radius = math.copysign(self.motors.track_width_m / 2, rate)
+        result["join_turn_prediction"] = {
+            "horizon_s": horizon,
+            "yaw_deg": angle_delta(next_heading),
+            "x_east_m": pose[0] + radius * (math.sin(end) - math.sin(start)),
+            "y_north_m": pose[1] + radius * (math.cos(start) - math.cos(end)),
+        }
 
     def _pivot_step(self, result, error, pose, yaw, tick, elapsed, speed_ceiling=None):
         result["phase"] = "rotazione"

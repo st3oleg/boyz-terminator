@@ -9,16 +9,33 @@
   "max_speed_mps": 0.50,
   "rmc_slowdown_start_mps": 1.50,
   "rmc_stop_mps": 2.0,
-  "clearance_m": 2.0,
+  "clearance_m": 10.0,
   "motor_calibration": {
     "track_width_m": 0.68,
-    "left_curve": [[0.0, 0], [0.0835, 30], [0.3390, 50]],
-    "right_curve": [[0.0, 0], [0.0835, 30], [0.3302, 50]],
-    "max_pct": 50,
+    "left_curve": [[0.0, 0], [0.271, 40], [0.448, 50], [0.625, 60], [0.868, 70]],
+    "right_curve": [[0.0, 0], [0.267, 40], [0.449, 50], [0.621, 60], [0.847, 70]],
+    "left_reverse_curve": [[0.0, 0], [0.137, 40], [0.266, 50], [0.435, 60], [0.624, 70]],
+    "right_reverse_curve": [[0.0, 0], [0.137, 40], [0.265, 50], [0.431, 60], [0.618, 70]],
+    "max_pct": 70,
     "ramp_pct_per_s": 20
   },
   "calibration_sources": {
-    "pwm_30": "30trattino30_1795449307.json",
-    "pwm_50": "50trattino50_1795449400.json"
+    "forward": {
+      "pwm_40": "cal_40_avanti_1796636837_29f18328.json",
+      "pwm_50": "cal_50_avanti_1796209558_e07e7783.json",
+      "pwm_60": "cal_60_avanti_1796639527_b6ae93fb.json",
+      "pwm_70": "cal_70_avanti_1796639622_4691f439.json"
+    },
+    "reverse": {
+      "pwm_40": "cal_40_indietro_1796636992_137140fc.json",
+      "pwm_50": "cal_50_indietro_1796209650_38d97f21.json",
+      "pwm_60": "cal_60_indietro_1796639579_8eb6776d.json",
+      "pwm_70": "cal_70_indietro_1796639672_b0c4f351.json"
+    },
+    "turn_diagnostics": {
+      "single_left_40": "cal_dx0_sxpiu40_1796640390_f031d771.json",
+      "single_right_40": "cal_dxPiu40_sx0_1796640263_3af51887.json",
+      "opposed_left_forward_40": "cal_dxMeno4dd0_sxPiu40_1796638968_05596339.json"
+    }
   }
 }
