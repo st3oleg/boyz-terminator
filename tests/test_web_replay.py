@@ -590,13 +590,29 @@ class ManualReplayTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ReplayFenceTest(unittest.TestCase):
-    def test_selected_fence_cannot_replace_onboard_perimeter(self):
+    def test_selected_fence_can_differ_but_cannot_extend_onboard_perimeter(self):
         path = ROOT / "Geofencing" / GEOFENCE
-        other = json.loads(path.read_text(encoding="utf-8-sig"))
-        other["geometry"]["coordinates"][0][1][0] += 0.00001
-        with self.assertRaisesRegex(ValueError, "geofence selezionato"):
-            build_follower({"mission": {"points": []}, "entry_radius_m": 3, "geofence": other},
-                           None, ROOT / "profilo_guida.json", path)
+        vertices = json.loads(path.read_text(encoding="utf-8-sig"))["geometry"]["coordinates"][0]
+        west, south = (min(axis) - 0.001 for axis in zip(*vertices))
+        east, north = (max(axis) + 0.001 for axis in zip(*vertices))
+        other = {"type": "Polygon", "coordinates": [[
+            [west, south], [east, south], [east, north], [west, north], [west, south],
+        ]]}
+        mission_path = ROOT / "missions" / "MappaComandoGiusta_1795443596.json"
+        mission = json.loads(mission_path.read_text(encoding="utf-8-sig"))
+        mission["points"] = mission["points"][:46]
+        data = {"mission": mission, "geofence": other}
+        profile = ROOT / "profilo_guida.json"
+        follower = build_follower(data, None, profile, path)
+        self.assertGreater(follower.route.length_m, 30)
+
+        # Move the recorded segment outside the onboard fence but keep it inside the selected one.
+        western_vertex = min(lon for lon, _ in vertices)
+        shift = western_vertex - 0.0003 - mission["points"][0]["lon"]
+        for point in mission["points"]:
+            point["lon"] += shift
+        with self.assertRaisesRegex(ValueError, "La traccia esce dal geofence"):
+            build_follower(data, None, profile, path)
 
     def test_build_uses_profile_margin_for_an_archived_forward_segment(self):
         path = ROOT / "Geofencing" / GEOFENCE

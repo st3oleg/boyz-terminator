@@ -13,7 +13,7 @@ from modules.follow_route import (
     HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S,
     RouteStop, RoverFollower, angle_delta,
 )
-from modules.geofence_store import load_geofence
+from modules.geofence_store import load_geofence, normalize_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.replay_log import ReplayLog
 from modules.route_replay import WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
@@ -74,8 +74,9 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
                    join_nearby=False, confirm_faults=False):
     if checks is None:
         checks = {}
-    with check(checks, "fence", "Perimetro selezionato uguale al geofence del Rover"):
-        local_fence = verified_fence(data.get("geofence"), fence_path)
+    with check(checks, "fence", "Perimetri di bordo e di riproduzione verificati"):
+        local_fence = load_geofence(fence_path.parent, fence_path.name)
+        selected_fence = normalize_geofence(data.get("geofence"))
     with check(checks, "profile", "Profilo motori e margine di arresto verificati"):
         profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
         if not isinstance(profile, dict):
@@ -84,7 +85,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
         if clearance < 0.75:
             raise ValueError("Margine di arresto inferiore al minimo del geofence")
     with check(checks, "mission", "Geometria compatibile con il margine del profilo"):
-        route = build_route(data, local_fence, clearance)
+        route = build_route(data, local_fence, clearance, selected_fence)
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
@@ -92,27 +93,13 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
                              join_nearby=join_nearby, confirm_faults=confirm_faults)
 
 
-def build_route(data, local_fence, clearance):
+def build_route(data, local_fence, clearance, selected_fence):
     mission = data.get("mission")
     if (not isinstance(mission, dict) or not isinstance(mission.get("points"), list)
             or any(not isinstance(point, dict) for point in mission["points"])):
         raise ValueError("Missione non valida")
-    return RouteReplay(mission, local_fence, lookahead_m=WEB_LOOKAHEAD_M, margin_m=clearance)
-
-
-def verified_fence(selected, fence_path):
-    local_fence = load_geofence(fence_path.parent, fence_path.name)
-    local_ring = RouteReplay._polygon(local_fence)[:-1]
-    selected_ring = RouteReplay._polygon(selected)[:-1]
-    # Accept a different starting vertex or winding for the same perimeter.
-    if len(local_ring) != len(selected_ring) or local_ring[0] not in selected_ring:
-        raise ValueError("Il geofence selezionato non coincide con quello abilitato a bordo")
-    index = selected_ring.index(local_ring[0])
-    selected_ring = selected_ring[index:] + selected_ring[:index]
-    if local_ring != selected_ring and local_ring != selected_ring[:1] + selected_ring[:0:-1]:
-        raise ValueError("Il geofence selezionato non coincide con quello abilitato a bordo")
-
-    return local_fence
+    return RouteReplay(mission, local_fence, lookahead_m=WEB_LOOKAHEAD_M, margin_m=clearance,
+                       selected_geofence=selected_fence)
 
 
 def guidance_view_frame(ordered, progress, pose, heading, connector, plan):

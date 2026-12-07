@@ -171,7 +171,7 @@ class OrderedRoute:
 class RouteReplay:
     """Geometry and fail-closed checks for a single route and geofence."""
 
-    def __init__(self, mission, geofence, lookahead_m=2.2, margin_m=0.75):
+    def __init__(self, mission, geofence, lookahead_m=2.2, margin_m=0.75, *, selected_geofence=None):
         points = mission.get("points")
         if not isinstance(points, list) or not 2 <= len(points) <= 10_000:
             raise ValueError("La traccia richiede da 2 a 10000 punti")
@@ -220,10 +220,10 @@ class RouteReplay:
         if len(self.path) < 2:
             raise ValueError("La traccia non contiene due posizioni distinte")
 
-        polygon = self._polygon(geofence)
-        self.polygon = [latlon_to_local_xy(lat, lon, self.origin_lat, self.origin_lon) for lon, lat in polygon]
-        if math.dist(self.polygon[0], self.polygon[-1]) > 1e-6:
-            self.polygon.append(self.polygon[0])
+        self.polygons = [self._local_polygon(geofence)]
+        if selected_geofence is not None:
+            self.polygons.append(self._local_polygon(selected_geofence))
+        self.polygon = self.polygons[0]
         self.margin_m = _finite(margin_m, "margine")
         if self.margin_m <= 0:
             raise ValueError("Margine geofence non valido")
@@ -315,9 +315,16 @@ class RouteReplay:
             raise ValueError("Geofence degenerato")
         return polygon
 
+    def _local_polygon(self, geofence):
+        return [latlon_to_local_xy(lat, lon, self.origin_lat, self.origin_lon)
+                for lon, lat in self._polygon(geofence)]
+
     def boundary_clearance(self, point):
-        distance = min(_distance_to_segment(point, a, b) for a, b in zip(self.polygon, self.polygon[1:]))
-        return distance if _inside(point, self.polygon) else -distance
+        clearance = math.inf
+        for polygon in self.polygons:
+            distance = min(_distance_to_segment(point, a, b) for a, b in zip(polygon, polygon[1:]))
+            clearance = min(clearance, distance if _inside(point, polygon) else -distance)
+        return clearance
 
     def preview(self, *, obstacle_clear=False, **pose):
         result = self.guidance(**pose)

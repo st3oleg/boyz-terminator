@@ -50,6 +50,17 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(result["curvature_1pm"], 0.0)
         self.assertNotIn("motor_left_pct", result)
 
+    def test_selected_geofence_constrains_pose_and_route(self):
+        selected = fence()
+        for point in selected["coordinates"][0]:
+            point[1] += 0.00003
+        route = RouteReplay(mission(), fence(), selected_geofence=selected)
+        self.assertIn("fuori geofence", route.guidance(**{**self.live, "lat": ORIGIN_LAT - 0.00003})["reason"])
+        for point in selected["coordinates"][0]:
+            point[1] += 0.00003
+        with self.assertRaisesRegex(ValueError, "La traccia esce dal geofence"):
+            RouteReplay(mission(), fence(), selected_geofence=selected)
+
     def test_edited_waypoint_does_not_require_or_claim_a_recorded_fix(self):
         edited = mission()
         edited["points"].insert(1, {"lat": ORIGIN_LAT, "lon": ORIGIN_LON + 0.00002, "kind": "waypoint"})
