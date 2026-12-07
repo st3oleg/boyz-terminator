@@ -507,11 +507,13 @@ class MotorCalibration:
     """
 
     def __init__(self, *, track_width_m, left_curve, right_curve,
-                 max_pct=40, ramp_pct_per_s=20, left_reverse_curve=None, right_reverse_curve=None):
+                 max_pct=40, min_pct=0, ramp_pct_per_s=20, left_reverse_curve=None, right_reverse_curve=None):
         self.track_width_m = _finite(track_width_m, "carreggiata")
         self.max_pct = _finite(max_pct, "limite motori")
+        self.min_pct = _finite(min_pct, "soglia di trazione")
         self.ramp_pct_per_s = _finite(ramp_pct_per_s, "rampa")
         if not (0.1 <= self.track_width_m <= 3.0 and 0 < self.max_pct <= 100
+                and self.min_pct.is_integer() and 0 <= self.min_pct <= self.max_pct
                 and 0 < self.ramp_pct_per_s <= 100):
             raise ValueError("Parametri motore fuori intervallo")
         self.left_curve = self._curve(left_curve)
@@ -521,6 +523,9 @@ class MotorCalibration:
         self.reverse_curves = None if left_reverse_curve is None else (
             self._curve(left_reverse_curve), self._curve(right_reverse_curve),
         )
+        curves = (self.left_curve, self.right_curve, *(self.reverse_curves or ()))
+        if any(curve[-1][1] < self.min_pct for curve in curves):
+            raise ValueError("Soglia di trazione oltre la curva misurata")
 
     @staticmethod
     def _curve(rows):
@@ -558,6 +563,8 @@ class MotorCalibration:
         if speed < 0 or not (0 < elapsed <= 1.0):
             raise ValueError("Velocita o intervallo controllo non validi")
         half_turn = curvature * self.track_width_m / 2.0
+        if self.min_pct and math.isclose(abs(half_turn), 1.0, rel_tol=0, abs_tol=1e-12):
+            half_turn = math.copysign(1.0, half_turn)
         if abs(half_turn) > 1.0:
             raise ValueError("Curvatura incompatibile con marcia avanti")
         left_ratio, right_ratio = 1.0 - half_turn, 1.0 + half_turn
@@ -569,6 +576,8 @@ class MotorCalibration:
             speed = max(speed, minimum)
         if max_center_mps is not None:
             speed = min(speed, max_center_mps)
+        if self.min_pct and speed <= 0:
+            return (0, 0)
         left_speed = speed * left_ratio
         right_speed = speed * right_ratio
         if fit_curve:
@@ -580,14 +589,35 @@ class MotorCalibration:
             right_speed = min(right_limit, right_speed / scale)
         left = min(self.max_pct, self._interpolate(self.left_curve, left_speed))
         right = min(self.max_pct, self._interpolate(self.right_curve, right_speed))
-        return self._ramp(left, right, elapsed, previous_left_pct, previous_right_pct)
+        curves = self.left_curve, self.right_curve
+        if self.min_pct and 0 < min(left, right) < self.min_pct:
+            # Keep the PWM difference where there is room above the traction threshold.
+            boost = self.min_pct - min(left, right)
+            raised = tuple(min(pct + boost, self.max_pct, curve[-1][1])
+                           for pct, curve in zip((left, right), curves))
+            if self._within_center_limit(raised, curves, max_center_mps):
+                left, right = raised
+        if self.min_pct and max_center_mps is not None:
+            left, right = (max(self.min_pct, math.floor(pct)) if pct else 0 for pct in (left, right))
+        command = self._ramp(left, right, elapsed, previous_left_pct, previous_right_pct)
+        return command if self._within_center_limit(command, curves, max_center_mps) else (0, 0)
 
-    def pivot(self, left_turn, elapsed, previous):
+    def pivot(self, left_turn, elapsed, previous, max_center_mps=None):
         left_reverse, right_reverse = self.reverse_curves
         curves = (left_reverse, self.right_curve) if left_turn else (self.left_curve, right_reverse)
         speed = min(0.10, *(self._speed_limit(curve) for curve in curves))
         left, right = (self._interpolate(curve, speed) for curve in curves)
-        return self._ramp(-left if left_turn else left, right if left_turn else -right, elapsed, *previous)
+        command = self._ramp(-left if left_turn else left, right if left_turn else -right, elapsed, *previous)
+        return command if self._within_center_limit(command, curves, max_center_mps) else (0, 0)
+
+    def _within_center_limit(self, command, curves, ceiling):
+        if not self.min_pct or ceiling is None:
+            return True
+        if not any(command):
+            return True
+        speed = sum(math.copysign(self._speed_at_pwm(curve, abs(pct)), pct)
+                    for pct, curve in zip(command, curves)) / 2
+        return ceiling > 0 and abs(speed) <= ceiling + 1e-9
 
     def recovery_curvature(self, curvature, inner_pct, max_center_mps):
         """Widen a stalled turn enough to drive both wheels within the profile."""
@@ -602,11 +632,21 @@ class MotorCalibration:
 
     def _ramp(self, left, right, elapsed, previous_left_pct, previous_right_pct):
         max_step = self.ramp_pct_per_s * elapsed
-        left = max(_finite(previous_left_pct, "comando precedente SX") - max_step,
-                   min(_finite(previous_left_pct, "comando precedente SX") + max_step, left))
-        right = max(_finite(previous_right_pct, "comando precedente DX") - max_step,
-                    min(_finite(previous_right_pct, "comando precedente DX") + max_step, right))
-        return round(left), round(right)
+        return (
+            self._ramp_wheel(left, _finite(previous_left_pct, "comando precedente SX"), max_step),
+            self._ramp_wheel(right, _finite(previous_right_pct, "comando precedente DX"), max_step),
+        )
+
+    def _ramp_wheel(self, target, previous, max_step):
+        if self.min_pct and target:
+            if target * previous < 0:
+                target = 0
+            elif previous == 0:
+                return int(math.copysign(self.min_pct, target))
+            else:
+                target = math.copysign(max(abs(target), self.min_pct), target)
+        output = round(max(previous - max_step, min(previous + max_step, target)))
+        return output if abs(output) >= self.min_pct else 0
 
     def _speed_at_pwm(self, curve, pwm):
         limit = min(pwm, self.max_pct, curve[-1][1])

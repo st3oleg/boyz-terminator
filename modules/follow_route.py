@@ -585,6 +585,8 @@ class RoverFollower:
                     raise RouteStop("Spostamento GNSS incoerente con il muso nel raccordo")
                 self.approach_heading_fix = (*pose, yaw)
         speed_ceiling = None
+        if self.motors.min_pct:
+            speed_ceiling = self.max_speed
         if self.adaptive:
             speed_ceiling = self.max_speed
             alerts = []
@@ -641,7 +643,7 @@ class RoverFollower:
             result.update(gnss_speed_mps=ground_speed, fix_speed_mps=fix_speed, speed_ceiling_mps=speed_ceiling,
                           recorded_speed_mps=recorded_speed)
             if stalled_for >= 3 and not self.approaching and curvature:
-                curvature = self.motors.recovery_curvature(curvature, 20, speed_ceiling)
+                curvature = self.motors.recovery_curvature(curvature, max(20, self.motors.min_pct), speed_ceiling)
                 result["traction_recovery"] = True
         command = self.motors.commands(
             speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
@@ -782,7 +784,7 @@ class RoverFollower:
                 fit_curve=True, max_center_mps=speed_ceiling,
             )
         else:
-            self.previous = self.motors.pivot(left_turn, elapsed, self.previous)
+            self.previous = self.motors.pivot(left_turn, elapsed, self.previous, max_center_mps=speed_ceiling)
         return self.previous, result
 
 

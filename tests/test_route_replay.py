@@ -129,6 +129,25 @@ class RouteReplayTests(unittest.TestCase):
         self.assertEqual(motors.pivot(True, 0.2, (0, 0)), (-4, 4))
         self.assertEqual(motors.pivot(False, 0.2, (0, 0)), (4, -4))
 
+    def test_replay_profile_keeps_active_wheels_at_or_above_traction_threshold(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        motors = MotorCalibration(**json.loads(profile_path.read_text(encoding="utf-8"))["motor_calibration"])
+        commands = dict(speed_mps=0.05, elapsed_s=0.2, max_center_mps=0.5)
+        edge = math.nextafter(2.0 / motors.track_width_m, 0.0)
+        self.assertEqual(motors.commands(curvature_1pm=0, **commands), (40, 40))
+        self.assertEqual(motors.commands(curvature_1pm=edge, **commands), (0, 40))
+        self.assertEqual(motors.commands(curvature_1pm=-edge, **commands), (40, 0))
+        self.assertEqual(motors.pivot(True, 0.2, (0, 0), max_center_mps=0.5), (-40, 40))
+        self.assertEqual(motors.pivot(False, 0.2, (-40, 40), max_center_mps=0.5), (0, 0))
+        self.assertEqual(motors.pivot(False, 0.2, (0, 0), max_center_mps=0.5), (40, -40))
+        self.assertEqual(motors.pivot(False, 0.2, (0, 0), max_center_mps=0), (0, 0))
+        self.assertEqual(motors.commands(curvature_1pm=0, **{**commands, "max_center_mps": 0.1}), (0, 0))
+        self.assertEqual(motors.commands(curvature_1pm=0, **{**commands, "speed_mps": 0},
+                                        previous_left_pct=40, previous_right_pct=40), (0, 0))
+        stronger = {**commands, "speed_mps": 0.5}
+        self.assertEqual(motors.commands(curvature_1pm=0, **stronger,
+                                        previous_left_pct=40, previous_right_pct=40), (44, 44))
+
     def test_bad_fix_and_stale_fix_block(self):
         self.assertIn("FIX", self.route.preview(**(self.live | {"rtk_status": "FLOAT"}))["reason"])
         self.assertIn("RTK FIX: 3.00 s (limite 1.5 s)", self.route.preview(**(self.live | {"fix_timestamp": 7}))["reason"])
