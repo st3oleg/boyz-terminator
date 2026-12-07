@@ -169,6 +169,7 @@ La pagina statica in `static/` è pubblicabile su Netlify tramite `netlify.toml`
 
 Il Rover usa le variabili `BASE_TAILSCALE_HOST`, `BASE_RTCM_PORT` (predefinita `5000`), `BASE_API_URL` e `BASE_API_TOKEN` per collegamento RTCM e uplink. Non inserire il token nel frontend o nel repository.
 
+
 ## Navigazione per l’IA
 
 Per l’avvio e le API parti da [telemetry_server.py](telemetry_server.py). Per una modifica mirata apri l’indice di **modules**, **static** o **deploy**. Per soglie e stato delle prove apri l’indice di **docs** e consulta [AGENTS.md](AGENTS.md) prima di intervenire sul Rover.

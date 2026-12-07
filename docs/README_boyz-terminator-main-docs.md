@@ -44,6 +44,7 @@ L'[Hub Ubuntu](hub-ubuntu.md) conserva i dati e serve la dashboard sul PC dell'o
 
 Il nucleo geometrico in `modules/pure_pursuit.py` è condiviso da Webots, anteprima e controllore da terminale. La simulazione della traccia `Fix_1` è descritta nel [README Webots](../../webots/README_webots.md). Per trim e curva di calibrazione consultare [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md). Per i risultati della verifica RTK consultare [Analisi e verifica GPS RTK](gap_analisi_risoluzione_GPSRTK.md).
 
+
 ## Navigazione per l’IA
 
 Per le operazioni attuali parti da [Riproduzione traccia](riproduzione-traccia.md), [Video e telemetria](video-telemetria-e-rete.md) o [Analisi RTK](gap_analisi_risoluzione_GPSRTK.md). Per lo stato delle prove consulta **calibrazione** e [Codice 0](codice-0-inizio-dicembre.md). Per requisiti e proposte apri [Specifica e piano](specifica-e-piano.md), [Piano di unificazione](piano-unificazione-rilievo.md) o [Visione e LiDAR](gap-visione-lidar-fusione.md).
