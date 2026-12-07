@@ -304,6 +304,56 @@ class ActuationTests(unittest.TestCase):
                                   "right_curve": [[0, 0], [1, 50]]},
         }
 
+    def test_pivot_tries_all_profile_pwm_steps_before_stopping(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        follower = RoverFollower(self.route, profile, adaptive=True)
+        pose = (0, 0)
+        target = {"target": {"x_east_m": 0, "y_north_m": 1}}
+        follower._pivot_step(target, 90, pose, 0, 0, 0.2, 0.5)
+        self.assertEqual(follower._pivot_step({}, 90, pose, 0, 0.2, 0.2, 0.5)[0], (-40, 40))
+        for at, level in ((3.1, 50), (6.2, 60), (9.3, 70)):
+            _, report = follower._pivot_step({}, 90, pose, 0, at, 0.5, 0.5)
+            self.assertEqual(report["attempted_pwm"], level)
+            self.assertEqual(follower.previous, (-level, level))
+        with self.assertRaisesRegex(RouteStop, "Nessuna rotazione IMU"):
+            follower._pivot_step({}, 90, pose, 0, 12.4, 0.2, 0.5)
+
+    def test_opposite_rotation_still_stops_without_increasing_pwm(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        follower = RoverFollower(self.route, json.loads(profile_path.read_text(encoding="utf-8")), adaptive=True)
+        follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, (0, 0), 0, 0, 0.2)
+        with self.assertRaisesRegex(RouteStop, "Rotazione IMU opposta"):
+            follower._pivot_step({}, 95, (0, 0), -5, 0.2, 0.2)
+        self.assertEqual(follower.pivot_pwm, 40)
+
+    def test_cross_track_recovery_requires_forward_and_geofence_safe_connector(self):
+        ordered = OrderedRoute([(0, 0), (10, 0)])
+        progress, length, path = resume_entry(ordered, 1, (1, 1.1), 0, lambda point: 10, 1, recovery=True)
+        self.assertGreater(progress, 1)
+        self.assertLess(length, 3.2)
+        self.assertEqual(path[-1], ordered.point_at(progress))
+        with self.assertRaisesRegex(RouteStop, "Nessun raccordo"):
+            resume_entry(ordered, 1, (1, 1.1), 0,
+                         lambda point: 0 if 0.2 < point[1] < 0.9 else 10, 1, recovery=True)
+
+    def test_compass_comparison_uses_a_sufficient_fix_baseline(self):
+        follower = RoverFollower(self.route, self.profile, adaptive=True, use_compass=True)
+        follower.gnss_heading_deg = 0.0
+        scale = EARTH_RADIUS_M * math.pi / 180 * math.cos(math.radians(ORIGIN_LAT))
+
+        def fix(east, stamp):
+            return {"lat": ORIGIN_LAT, "lon": ORIGIN_LON + east / scale,
+                    "rtk_status": "FIX", "last_update": stamp}
+
+        follower.heading_fix = fix(0, 10)
+        follower.update_gnss_heading(fix(-0.15, 11), 11)
+        self.assertIsNone(follower.fix_direction)
+        follower.update_gnss_heading(fix(0.35, 12), 12)
+        self.assertEqual(follower.fix_direction, (0.0, 12))
+        with self.assertRaisesRegex(RouteStop, "GNSS opposto alla prua"):
+            follower.update_gnss_heading(fix(0, 13), 13)
+
     def test_long_route_and_approach_can_be_validated_without_fixed_duration_caps(self):
         scale = EARTH_RADIUS_M * math.pi / 180 * math.cos(math.radians(ORIGIN_LAT))
         route = RouteReplay({"points": [

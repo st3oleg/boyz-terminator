@@ -603,6 +603,8 @@ class WebReplay:
         view_task = None
         presence_task = None
         run_log = None
+        incidents = []
+        last_incident = None
         last_snapshot = None
         last_command = (0, 0)
         session.guidance_input = session.guidance_frame = session.drive_alert = None
@@ -641,6 +643,17 @@ class WebReplay:
                     self.drive(*command)
                     last_command = command
                     session.drive_alert = plan.get("alert")
+                    incident = (plan.get("recovery"), plan.get("alert"))
+                    if any(incident) and incident != last_incident:
+                        entry = {"timestamp": snapshot[-1], "recovery": incident[0], "detail": incident[1],
+                                 "pwm": command, "attempted_pwm": plan.get("attempted_pwm"),
+                                 "progress_m": follower.ordered.progress if follower.ordered is not None else None}
+                        incidents.append(entry)
+                        if len(incidents) > 200:
+                            incidents.pop(0)
+                        if run_log is not None:
+                            run_log.sample("incident", **entry)
+                    last_incident = incident
                     if view_task is None:
                         view_task = asyncio.create_task(self.publish_guidance(session))
                     gps, imu, rtcm, now = snapshot
@@ -655,6 +668,7 @@ class WebReplay:
                         session.guidance_input = (follower.ordered, follower.ordered.progress, pose, heading,
                                                   follower.route.path if follower.approaching else None, plan)
                     if (not plan.get("paused") and session.replay_input is not None and follower.ordered is not None
+                            and not (follower.rejoined_at_m is not None and follower.approaching)
                             and not (follower.join_progress_m is not None
                                      and (follower.approaching or plan.get("join_turn")))):
                         # A new join has no completed section until the connector ends.
@@ -710,13 +724,15 @@ class WebReplay:
             gps = last_snapshot[0] if last_snapshot else {}
             run_log.finish(reason=reason, last_pwm=last_command, lat=gps.get("lat"), lon=gps.get("lon"),
                            checks=session.checks, **details)
+            await asyncio.wait({run_log.task}, timeout=1.0)
         if not session.socket.closed:
             with suppress(ConnectionError, asyncio.TimeoutError):
                 await session.status("stopped", reason, checks=session.checks,
                                      resume_available=session.resume_progress is not None,
-                                     interruptions=session.interruptions, view=session.guidance_frame, **details)
-        if run_log is not None:
-            await asyncio.wait({run_log.task}, timeout=1.0)
+                                     interruptions=session.interruptions, view=session.guidance_frame,
+                                     diagnostics={"events": incidents, "last_pwm": last_command,
+                                                  "log_file": run_log.path.name if run_log else None}
+                                     if last_step is not None else None, **details)
 
     async def publish_presence(self, session):
         try:

@@ -602,11 +602,14 @@ class MotorCalibration:
         command = self._ramp(left, right, elapsed, previous_left_pct, previous_right_pct)
         return command if self._within_center_limit(command, curves, max_center_mps) else (0, 0)
 
-    def pivot(self, left_turn, elapsed, previous, max_center_mps=None):
+    def pivot(self, left_turn, elapsed, previous, max_center_mps=None, traction_pct=0):
         left_reverse, right_reverse = self.reverse_curves
         curves = (left_reverse, self.right_curve) if left_turn else (self.left_curve, right_reverse)
         speed = min(0.10, *(self._speed_limit(curve) for curve in curves))
         left, right = (self._interpolate(curve, speed) for curve in curves)
+        if traction_pct:
+            left, right = (min(self.max_pct, curve[-1][1], max(pct, traction_pct))
+                           for pct, curve in zip((left, right), curves))
         command = self._ramp(-left if left_turn else left, right if left_turn else -right, elapsed, *previous)
         return command if self._within_center_limit(command, curves, max_center_mps) else (0, 0)
 

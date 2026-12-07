@@ -342,8 +342,14 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
 
     def test_wt9011dcl_requires_reverse_calibration_for_turning_at_the_start(self):
         gps, _, rtcm, now = self.snapshot()
-        follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
-                                  self.replay.fence_path, use_compass=True)
+        profile = json.loads(self.replay.profile_path.read_text(encoding="utf-8-sig"))
+        for key in ("left_reverse_curve", "right_reverse_curve"):
+            profile["motor_calibration"].pop(key, None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profilo.json"
+            path.write_text(json.dumps(profile), encoding="utf-8")
+            follower = build_follower(self.session.replay_input, (0, gps), path,
+                                      self.replay.fence_path, use_compass=True)
         imu = {"source": "WT9011DCL", "heading_deg": 270, "last_update": now}
         with self.assertRaisesRegex(RouteStop, "curve motore in retromarcia"):
             follower.align(gps, imu, rtcm, now)
