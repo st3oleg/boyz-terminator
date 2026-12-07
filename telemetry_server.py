@@ -561,10 +561,14 @@ def validate_replay_snapshot(data):
     return result
 
 
-async def handle_replay_validation(request):
+def authorized_hub(request):
     token = os.environ.get("ROVER_HUB_TOKEN", "")
     header = request.headers.get("Authorization", "")
-    if not token or not header.isascii() or not hmac.compare_digest(header, "Bearer " + token):
+    return bool(token and header.isascii() and hmac.compare_digest(header, "Bearer " + token))
+
+
+async def handle_replay_validation(request):
+    if not authorized_hub(request):
         return web.json_response({"error": "unauthorized"}, status=401)
     try:
         data = await request.clone(client_max_size=5_100_000).json()
@@ -572,6 +576,21 @@ async def handle_replay_validation(request):
     except (TypeError, ValueError, RecursionError) as exc:
         result = {"ok": False, "detail": str(exc)}
     return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+
+async def handle_replay_selection(request):
+    if not authorized_hub(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    try:
+        data = await request.clone(client_max_size=5_200_000).json()
+        mission = data.get("mission") if isinstance(data, dict) else None
+        if not isinstance(mission, dict) or not isinstance(mission.get("points"), list):
+            raise ValueError("Missione non valida")
+        geofence = await asyncio.to_thread(normalize_geofence, data.get("geofence"))
+        key = web_replay.store_hub_selection(mission, geofence)
+    except (TypeError, ValueError, RecursionError) as exc:
+        return web.json_response({"ok": False, "detail": str(exc)})
+    return web.json_response({"ok": True, "hub_selection": key}, headers={"Cache-Control": "no-store"})
 
 
 async def handle_index(request):
@@ -1404,6 +1423,7 @@ app.router.add_get('/riproduzione.html', handle_riproduzione)
 app.router.add_get('/riproduzione.js', handle_riproduzione_js)
 app.router.add_get('/api/replay/missions', handle_replay_missions)
 app.router.add_post('/api/replay/validate', handle_replay_validation)
+app.router.add_post('/api/replay/selection', handle_replay_selection)
 app.router.add_get('/api/recordings/mission', handle_mission_download)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
 app.router.add_get('/automatico.html', handle_autopilota)

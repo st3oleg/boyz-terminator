@@ -30,6 +30,8 @@ WEB_REPLAY_HOLD_TIMEOUT_S = 2.0
 WEB_REPLAY_REPLY_TIMEOUT_S = 0.8
 RESUME_CACHE_SECONDS = 600
 RESUME_CACHE_LIMIT = 6
+HUB_SELECTION_SECONDS = 1800
+HUB_SELECTION_LIMIT = 8
 MANUAL_COMMANDS = {"forward": (45, 45), "reverse": (-40, -40), "left": (0, 40), "right": (40, 0)}
 MANUAL_RAMP_STEP = 4
 
@@ -71,12 +73,14 @@ def measured_heading(samples):
 
 
 def build_follower(data, reference, profile_path, fence_path, checks=None, *, resume_from_m=None, use_compass=False,
-                   join_nearby=False, confirm_faults=False):
+                   join_nearby=False, confirm_faults=False, hub_selection=False):
     if checks is None:
         checks = {}
-    with check(checks, "fence", "Perimetri di bordo e di riproduzione verificati"):
-        local_fence = load_geofence(fence_path.parent, fence_path.name)
+    fence_status = ("Perimetro approvato in Gestione HP" if hub_selection
+                    else "Perimetri di bordo e di riproduzione verificati")
+    with check(checks, "fence", fence_status):
         selected_fence = normalize_geofence(data.get("geofence"))
+        local_fence = selected_fence if hub_selection else load_geofence(fence_path.parent, fence_path.name)
     with check(checks, "profile", "Profilo motori e margine di arresto verificati"):
         profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
         if not isinstance(profile, dict):
@@ -85,7 +89,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
         if clearance < 0.75:
             raise ValueError("Margine di arresto inferiore al minimo del geofence")
     with check(checks, "mission", "Geometria compatibile con il margine del profilo"):
-        route = build_route(data, local_fence, clearance, selected_fence)
+        route = build_route(data, local_fence, clearance, None if hub_selection else selected_fence)
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
@@ -211,6 +215,18 @@ class WebReplay:
         self.sessions = set()
         self.stop_generation = 0
         self.resume_cache = {}
+        self.hub_selections = {}
+
+    def store_hub_selection(self, mission, geofence):
+        now = time.monotonic()
+        self.hub_selections = {
+            key: value for key, value in self.hub_selections.items() if value[0] > now
+        }
+        if len(self.hub_selections) >= HUB_SELECTION_LIMIT:
+            del self.hub_selections[next(iter(self.hub_selections))]
+        key = uuid4().hex
+        self.hub_selections[key] = (now + HUB_SELECTION_SECONDS, mission, geofence)
+        return key
 
     def prune_checkpoints(self, now):
         for key in tuple(self.resume_cache):
@@ -541,10 +557,19 @@ class WebReplay:
         with check(session.checks, "orientation", "Orientamento acquisito a bordo"):
             if reference is None:
                 raise RouteStop("Misura prima l’orientamento GNSS")
+        hub_selection = "hub_selection" in data
+        if hub_selection:
+            key = data["hub_selection"]
+            selection = self.hub_selections.get(key) if isinstance(key, str) else None
+            with check(session.checks, "fence", "Selezione HP disponibile"):
+                if selection is None or selection[0] <= time.monotonic():
+                    raise RouteStop("Selezione HP scaduta. Conferma di nuovo la traccia e il geofence in Gestione")
+            _, mission, geofence = selection
+            data = {"hub_selection": key, "mission": mission, "geofence": geofence}
         follower = await asyncio.to_thread(build_follower, data, reference, self.profile_path,
                                            self.fence_path, session.checks, resume_from_m=progress,
                                            use_compass=self.use_compass, join_nearby=join_nearby,
-                                           confirm_faults=self.use_compass)
+                                           confirm_faults=self.use_compass, hub_selection=hub_selection)
         if self.owns_motors or generation != self.stop_generation:
             raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
         run_seconds = follower.run_seconds

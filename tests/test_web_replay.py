@@ -613,6 +613,9 @@ class ReplayFenceTest(unittest.TestCase):
             point["lon"] += shift
         with self.assertRaisesRegex(ValueError, "La traccia esce dal geofence"):
             build_follower(data, None, profile, path)
+        follower = build_follower(data, None, profile, path.with_name("assente.geojson"), hub_selection=True)
+        self.assertGreater(follower.route.length_m, 30)
+        self.assertEqual(len(follower.route.polygons), 1)
 
     def test_build_uses_profile_margin_for_an_archived_forward_segment(self):
         path = ROOT / "Geofencing" / GEOFENCE
