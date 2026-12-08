@@ -445,6 +445,54 @@ class ActuationTests(unittest.TestCase):
         with self.assertRaisesRegex(RouteStop, "SX 50%, DX 50%"):
             follower.step(*snapshot(6.2), 6.2, 0.2)
 
+    def test_stationary_web_recovery_can_reach_profile_max_with_valid_feedback_and_room(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        rtcm = {"connected": True, "age_seconds": 0.1}
+
+        def snapshot(tick, *, rmc=True, speed=0):
+            now = 100 + tick
+            gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": now}
+            if rmc:
+                gps.update(speed_update=now, speed_kmh=speed * 3.6)
+            imu = {"source": "WT9011DCL", "heading_deg": 90, "last_update": now}
+            return gps, imu, rtcm, now
+
+        start, *_ = snapshot(0)
+        reference = (0, {**start, "fix_timestamp": start["last_update"]})
+        for rmc, clearance in ((True, 4), (False, 4), (True, 2.9)):
+            with self.subTest(rmc=rmc, clearance=clearance):
+                route = RouteReplay(mission(), fence())
+                follower = RoverFollower(route, profile, approach_reference=reference, adaptive=True,
+                                          use_compass=True, confirm_faults=True)
+                with patch.object(route, "boundary_clearance", return_value=clearance):
+                    follower.align(*snapshot(0, rmc=rmc))
+                    can_boost = rmc and clearance >= 4
+                    stages = []
+                    previous = (40, 40)
+                    for i in range(60 if can_boost else 26):
+                        tick = i / 5
+                        command, plan = follower.step(*snapshot(tick, rmc=rmc), tick, 0.2)
+                        if plan.get("recovery") == "traction_boost":
+                            attempted_pwm = plan["attempted_pwm"]
+                            if not stages or stages[-1] != attempted_pwm:
+                                stages.append(attempted_pwm)
+                            self.assertLessEqual(max(command), attempted_pwm)
+                            self.assertTrue(all(b - a <= 4 for a, b in zip(previous, command)))
+                        previous = command
+                    if can_boost:
+                        self.assertEqual(stages, [50, 60, 70])
+                        self.assertEqual(max(command), 70)
+                        self.assertEqual(plan["recovery"], "traction_boost")
+                        with self.assertRaisesRegex(RouteStop, "Rover fermo"):
+                            follower.step(*snapshot(12), 12, 0.2)
+                        command, plan = follower.step(*snapshot(12.2, speed=0.25), 12.2, 0.2)
+                        self.assertLessEqual(max(command), 53)
+                        self.assertNotIn("recovery", plan)
+                    else:
+                        self.assertLessEqual(max(command), 53)
+                        self.assertNotIn("recovery", plan)
+
     def test_replay_uses_recorded_pwm_as_a_bounded_straight_line_reference(self):
         points = mission()
         points["points"][0].update(motor_left_output_pct=80, motor_right_output_pct=60)

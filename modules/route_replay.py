@@ -556,7 +556,7 @@ class MotorCalibration:
 
     def commands(self, *, speed_mps, curvature_1pm, elapsed_s,
                  previous_left_pct=0, previous_right_pct=0, fit_curve=False,
-                 traction_pct=0, max_center_mps=None):
+                 traction_pct=0, max_center_mps=None, max_wheel_pct=None):
         speed = _finite(speed_mps, "velocita richiesta")
         curvature = _finite(curvature_1pm, "curvatura")
         elapsed = _finite(elapsed_s, "intervallo controllo")
@@ -599,6 +599,8 @@ class MotorCalibration:
                 left, right = raised
         if self.min_pct and max_center_mps is not None:
             left, right = (max(self.min_pct, math.floor(pct)) if pct else 0 for pct in (left, right))
+        if max_wheel_pct is not None:
+            left, right = min(left, max_wheel_pct), min(right, max_wheel_pct)
         command = self._ramp(left, right, elapsed, previous_left_pct, previous_right_pct)
         return command if self._within_center_limit(command, curves, max_center_mps) else (0, 0)
 

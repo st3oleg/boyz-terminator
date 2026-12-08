@@ -53,6 +53,12 @@ JOIN_TURN_MAX_SECONDS = 15
 PIVOT_RECOVERY_STEP_S = 3.0
 PIVOT_RECOVERY_STEP_PCT = 10
 JOIN_TURN_PREDICTION_DEG_PER_S = 3.05
+TRACTION_BOOST_AFTER_S = 3.0
+TRACTION_BOOST_STEP_S = 3.0
+TRACTION_BOOST_STEP_PCT = 10
+TRACTION_BOOST_STILL_M = 0.10
+TRACTION_BOOST_STILL_MPS = 0.10
+TRACTION_BOOST_RESERVE_M = 2.0
 
 
 class RouteStop(Exception):
@@ -304,6 +310,7 @@ class RoverFollower:
         self.previous = (0, 0)
         self.progress_pose = None
         self.progress_at = None
+        self.traction_boost_started = None
         self.last_fix = None
         self.fix_speed = None
         self.fix_interval = None
@@ -519,6 +526,7 @@ class RoverFollower:
                 self.ordered.progress = progress
             self.previous = (0, 0)
             self.progress_at = tick
+            self.traction_boost_started = None
             if self.pivot_yaw is not None and exc.confirmation != "rotation":
                 self.pivot_yaw = (self.pivot_yaw[0], tick)
             return self.previous, {"alert": str(exc), "paused": True}
@@ -646,6 +654,7 @@ class RoverFollower:
                 result["alert"] = "Rallentamento: " + " / ".join(alerts)
         bearing_error = result.get("target_heading_error_deg", 0)
         if turning_in_place:
+            self.traction_boost_started = None
             yaw = self.heading_deg(imu)
             if result.get("join_turn"):
                 bearing_error = angle_delta(self.join_arrival_heading - yaw)
@@ -656,8 +665,35 @@ class RoverFollower:
             self.join_arrival_heading = None
         if self.progress_pose is None or math.dist(pose, self.progress_pose) >= 0.2:
             self.progress_pose, self.progress_at = pose, tick
+        traction_boost = (
+            self.adaptive and self.use_compass and self.confirm_faults and self.motors.min_pct >= 40
+            and self.motors.min_pct < self.motors.max_pct
+            and tick - self.progress_at >= TRACTION_BOOST_AFTER_S
+            and speed_ceiling == self.max_speed
+            and ground_speed is not None and fix_speed is not None
+            and max(ground_speed, fix_speed) <= TRACTION_BOOST_STILL_MPS
+            and math.dist(pose, self.progress_pose) < TRACTION_BOOST_STILL_M
+            and abs(bearing_error) <= STRAIGHT_ALIGNMENT_DEG
+            and result["goal_distance_m"] >= TRACTION_BOOST_RESERVE_M
+            and self.route.boundary_clearance(pose) >= self.clearance + TRACTION_BOOST_RESERVE_M
+        )
+        if self.traction_boost_started is not None and not traction_boost and (
+            math.dist(pose, self.progress_pose) >= TRACTION_BOOST_STILL_M
+            or any(value is not None and value > TRACTION_BOOST_STILL_MPS for value in (ground_speed, fix_speed))
+        ):
+            self.progress_pose, self.progress_at = pose, tick
+        traction_stage = None
+        if traction_boost:
+            if self.traction_boost_started is None:
+                self.traction_boost_started = tick
+            step = int((tick - self.traction_boost_started) / TRACTION_BOOST_STEP_S)
+            traction_stage = min(self.motors.max_pct, self.motors.min_pct + (step + 1) * TRACTION_BOOST_STEP_PCT)
+            timed_out = self.motors.min_pct + step * TRACTION_BOOST_STEP_PCT >= self.motors.max_pct
+        else:
+            self.traction_boost_started = None
+            timed_out = tick - self.progress_at > (6 if self.adaptive else 4)
         stalled_for = tick - self.progress_at
-        if stalled_for > (6 if self.adaptive else 4):
+        if timed_out:
             detail = (f" dopo il recupero trazione (SX {self.previous[0]}%, DX {self.previous[1]}%)"
                       if self.adaptive else "")
             raise RouteStop("Rover fermo nonostante il comando di trazione" + detail)
@@ -682,20 +718,26 @@ class RoverFollower:
                 traction_pct = recorded_pwm
             if stalled_for >= 1.5:
                 traction_pct = max(traction_pct, recorded_pwm, 40)
-            if stalled_for >= 3:
-                traction_pct = self.motors.max_pct
+            if stalled_for >= TRACTION_BOOST_AFTER_S:
+                traction_pct = self.motors.max_pct if traction_stage is None else traction_stage
         if self.adaptive:
             result.update(gnss_speed_mps=ground_speed, fix_speed_mps=fix_speed, speed_ceiling_mps=speed_ceiling,
                           recorded_speed_mps=recorded_speed)
-            if stalled_for >= 3 and not self.approaching and curvature:
+            if stalled_for >= TRACTION_BOOST_AFTER_S and not self.approaching and curvature:
                 curvature = self.motors.recovery_curvature(curvature, max(20, self.motors.min_pct), speed_ceiling)
                 result["traction_recovery"] = True
         command = self.motors.commands(
-            speed_mps=speed, curvature_1pm=curvature, elapsed_s=elapsed,
+            speed_mps=speed if traction_stage is None else 0, curvature_1pm=curvature, elapsed_s=elapsed,
             previous_left_pct=self.previous[0], previous_right_pct=self.previous[1],
             fit_curve=self.loop or self.adaptive, traction_pct=traction_pct,
-            max_center_mps=speed_ceiling,
+            # At verified standstill the rolling calibration overestimates speed.
+            max_center_mps=None if traction_boost else speed_ceiling,
+            max_wheel_pct=traction_stage,
         )
+        if traction_stage is not None:
+            detail = (f"Recupero trazione al {traction_stage:g}% PWM" if max(command) >= traction_stage
+                      else f"Recupero trazione verso il {traction_stage:g}% PWM")
+            result.update(alert=detail, recovery="traction_boost", attempted_pwm=traction_stage)
         result["command_curvature_1pm"] = curvature
         self.previous = command
         return command, result
