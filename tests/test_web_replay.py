@@ -60,6 +60,7 @@ class FakeFollower:
     route = mission_route = None
     approaching = False
     repeat_loop = False
+    pending_rejoin = None
     run_seconds = 30
 
     def __init__(self):

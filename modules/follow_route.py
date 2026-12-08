@@ -58,6 +58,8 @@ JOIN_TURN_MAX_SECONDS = 15
 PIVOT_RECOVERY_STEP_S = 3.0
 PIVOT_RECOVERY_STEP_PCT = 10
 JOIN_TURN_PREDICTION_DEG_PER_S = 3.05
+REJOIN_SETTLE_S = 2.0
+REJOIN_STATIONARY_TIMEOUT_S = 5.0
 TRACTION_BOOST_AFTER_S = 3.0
 TRACTION_BOOST_STEP_S = 3.0
 TRACTION_BOOST_STEP_PCT = 10
@@ -217,11 +219,11 @@ def can_follow_after_join(ordered, progress, pose, yaw, lookahead):
     return abs(PurePursuitController.curvature(*pose, yaw, target)) <= NEARBY_JOIN_MAX_CURVATURE
 
 
-def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_progress=None,
+def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_progress=None, after_progress=None,
                  lookahead=WEB_LOOKAHEAD_M):
     """Find a short forward connection to the nearby branch of the ordered trace."""
     last_progress = math.inf if ordered.cyclic else ordered.length - RESUME_JOIN_RADIUS_M
-    if fixed_progress is None:
+    if fixed_progress is None and after_progress is None:
         projections = []
         for index, (start, end) in enumerate(zip(ordered.path, ordered.path[1:])):
             dx, dy = end[0] - start[0], end[1] - start[1]
@@ -234,13 +236,18 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_pro
         distance, _, along = min(projections)
         if distance > radius:
             raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
-        max_advance = min(NEARBY_JOIN_ADVANCE_M,
-                          ordered.length if ordered.cyclic else last_progress - along)
+    if fixed_progress is None:
+        if after_progress is not None:
+            along = after_progress
+        max_advance = min(NEARBY_JOIN_ADVANCE_M, ordered.length if ordered.cyclic else last_progress - along)
         if max_advance < 0:
             raise RouteStop("Nessun tratto utile dopo il punto più vicino alla fine della traccia")
-        offsets = {i * NEARBY_JOIN_STEP_M for i in range(math.floor(max_advance / NEARBY_JOIN_STEP_M) + 1)}
+        first = 1 if after_progress is not None else 0
+        offsets = {i * NEARBY_JOIN_STEP_M for i in range(first, math.floor(max_advance / NEARBY_JOIN_STEP_M) + 1)}
         offsets.add(max_advance)
-        positions = [ordered.distance_in_lap(along + offset) for offset in sorted(offsets)]
+        positions = [along + offset for offset in sorted(offsets) if after_progress is None or offset > 0]
+        if after_progress is None:
+            positions = [ordered.distance_in_lap(progress) for progress in positions]
     else:
         positions = [fixed_progress]
     candidates = []
@@ -330,6 +337,7 @@ class RoverFollower:
         self.pivot_yaw = None
         self.pivot_pwm = 0
         self.rejoined_at_m = None
+        self.pending_rejoin = None
         self.approaching = False
         self.approach_heading_fix = None
         self.use_compass = use_compass
@@ -572,6 +580,9 @@ class RoverFollower:
         except RouteStop as exc:
             if not self.confirm_faults or not exc.confirmation:
                 raise
+            if exc.confirmation == "rotation_rejoin" and self._begin_rejoin(gps, tick, progress):
+                return self.previous, {"alert": f"{exc}. Attesa prima del riaggancio automatico.",
+                                       "paused": True, "recovery": "forward_rejoin_wait"}
             if exc.confirmation != "speed_pending":
                 self.speed_faults.clear()
                 stamp = (gps.get("last_update")
@@ -581,11 +592,12 @@ class RoverFollower:
                 else:
                     _, started, first_stamp = self.pending_fault
                     if tick - started > FAULT_CONFIRM_S and (stamp is None or stamp > first_stamp):
-                        if exc.confirmation == "cross_track" and self._recover_cross_track(gps, imu, now, tick, progress):
-                            self.pending_fault = None
+                        if exc.confirmation == "cross_track" and not self.approaching and self._begin_rejoin(
+                            gps, tick, progress
+                        ):
                             return self.previous, {
-                                "alert": f"{exc}. Raccordo automatico in avanti verificato.",
-                                "paused": True, "recovery": "forward_rejoin",
+                                "alert": f"{exc}. Attesa prima del riaggancio automatico.",
+                                "paused": True, "recovery": "forward_rejoin_wait",
                             }
                         raise
             else:
@@ -601,36 +613,56 @@ class RoverFollower:
         self.pending_fault = None
         return outcome
 
-    def _recover_cross_track(self, gps, imu, now, tick, progress):
-        if (not self.adaptive or not self.use_compass or progress is None or self.approaching
-                or self.pivot_start is not None or self.join_arrival_heading is not None
+    def _begin_rejoin(self, gps, tick, progress):
+        if (not self.adaptive or not self.use_compass or progress is None or self.pending_rejoin is not None
                 or (self.rejoined_at_m is not None and progress < self.rejoined_at_m + RESUME_MAX_ADVANCE_M)):
             return False
-        pose = self._position(gps)
-        heading = self.heading_deg(imu)
-        try:
-            self.update_gnss_heading(gps, now)
-        except RouteStop:
-            return False
-        if self.fix_direction is not None:
-            direction, stamp = self.fix_direction
-            if now - stamp <= MAX_FIX_AGE_S and abs(angle_delta(direction - heading)) > 45:
-                return False
-        try:
-            target, length, path = resume_entry(
-                self.ordered, progress, pose, heading, self.mission_route.boundary_clearance,
-                self.clearance, recovery=True,
-            )
-        except RouteStop:
-            return False
-        self.ordered.progress = self.rejoined_at_m = target
-        self.approach_goal = RESUME_JOIN_RADIUS_M
-        self._set_approach(length, path)
+        self.pending_rejoin = (progress, tick, gps["last_update"])
+        self.pending_fault = None
         self.previous = (0, 0)
+        self.traction_boost_started = None
+        self.pivot_start = self.pivot_target = self.pivot_yaw = None
+        self.join_arrival_heading = None
+        self.approach_heading_fix = None
+        return True
+
+    def _plan_rejoin(self, gps, imu, now, tick, speeds):
+        progress, started, first_fix = self.pending_rejoin
+        pose = self._position(gps)
+        clearance = self.mission_route.boundary_clearance
+        if clearance(pose) < self.clearance:
+            raise RouteStop("Margine di arresto dal geofence insufficiente", confirmation="fence")
+        ground_speed, fix_speed = speeds
+        stationary = (gps["last_update"] > first_fix and fix_speed is not None
+                      and fix_speed <= TRACTION_BOOST_STILL_MPS
+                      and (ground_speed is None or ground_speed <= TRACTION_BOOST_STILL_MPS))
+        if tick - started >= REJOIN_STATIONARY_TIMEOUT_S:
+            raise RouteStop("Riaggancio automatico: posa ferma non confermata")
+        if tick - started < REJOIN_SETTLE_S or not stationary:
+            return (0, 0), {"alert": "Riaggancio automatico: attesa della posa ferma.",
+                            "paused": True, "recovery": "forward_rejoin_wait"}
+        heading = self._compass_yaw(imu, now)
+        try:
+            target, connector = nearby_entry(
+                self.ordered, pose, heading, clearance, self.clearance, NEARBY_JOIN_SEARCH_RADIUS_M,
+                after_progress=progress, lookahead=self.mission_route.controller.lookahead_m,
+            )
+        except RouteStop as exc:
+            raise RouteStop(f"Riaggancio automatico non riuscito: {exc}") from exc
+        self.pending_rejoin = None
+        self.ordered.progress = self.rejoined_at_m = target
+        self.ordered.previous_pose = None
+        self.approach_goal = RESUME_JOIN_RADIUS_M
+        self.route = self.mission_route
+        self.approaching = False
+        if connector is not None:
+            self._set_approach(*connector)
+            self.route.controller = PurePursuitController(1.0)
         self.progress_pose, self.progress_at = pose, tick
         self.heading_fix = gps.copy()
         self.fix_direction = None
-        return True
+        return (0, 0), {"alert": "Raccordo automatico in avanti verificato.",
+                        "paused": True, "recovery": "forward_rejoin"}
 
     def _step(self, gps, imu, rtcm, now, tick, elapsed):
         if self.yaw_offset is None:
@@ -653,6 +685,8 @@ class RoverFollower:
             if self.use_compass:
                 self._compass_yaw(imu, now)
             speeds = self._check_speed(gps, self._position(gps), now, tick=tick)
+        if self.pending_rejoin is not None:
+            return self._plan_rejoin(gps, imu, now, tick, speeds)
         if self.gnss_heading_only and not self.use_compass:
             self.update_gnss_heading(gps, now)
         try:
@@ -912,9 +946,17 @@ class RoverFollower:
             self.previous = (0, 0)
             return self.previous, result
         start_pose, started, left_turn = self.pivot_start
+        last_yaw, last_turn = self.pivot_yaw
+        turn = angle_delta(yaw - last_yaw)
+        if abs(turn) >= 5 and (turn > 0) != left_turn:
+            raise RouteStop("Rotazione IMU opposta al comando", confirmation="rotation")
         drift_limit = self.join_turn_drift if join_turn else PIVOT_MAX_DRIFT_M
-        if math.dist(pose, start_pose) > drift_limit or tick - started > JOIN_TURN_MAX_SECONDS:
-            raise RouteStop("Rotazione oltre i limiti di spostamento o durata", confirmation="rotation")
+        drift = math.dist(pose, start_pose)
+        duration = tick - started
+        if drift > drift_limit or duration > JOIN_TURN_MAX_SECONDS:
+            raise RouteStop(f"Rotazione oltre i limiti di spostamento o durata "
+                            f"({drift:.2f}/{drift_limit:.2f} m, {duration:.1f}/{JOIN_TURN_MAX_SECONDS:g} s)",
+                            confirmation="rotation_rejoin")
         if abs(error) <= JOIN_ALIGNMENT_DEG:
             self.pivot_start = None
             self.pivot_target = None
@@ -923,17 +965,13 @@ class RoverFollower:
             self.progress_pose, self.progress_at = pose, tick
             self.previous = (0, 0)
             return self.previous, result
-        last_yaw, last_turn = self.pivot_yaw
-        turn = angle_delta(yaw - last_yaw)
         if abs(turn) >= 5:
-            if (turn > 0) != left_turn:
-                raise RouteStop("Rotazione IMU opposta al comando", confirmation="rotation")
             self.pivot_yaw = (yaw, tick)
         else:
             recovery = self.adaptive and self.pivot_pwm >= 40
             if tick - last_turn > (PIVOT_RECOVERY_STEP_S if recovery else 4):
                 if not recovery or self.pivot_pwm >= self.motors.max_pct:
-                    raise RouteStop("Nessuna rotazione IMU nonostante il comando", confirmation="rotation")
+                    raise RouteStop("Nessuna rotazione IMU nonostante il comando", confirmation="rotation_rejoin")
                 if not any(self.previous):
                     raise RouteStop("Soglia di trazione incompatibile con il limite di velocità", confirmation="rotation")
                 self.pivot_pwm = min(self.motors.max_pct, self.pivot_pwm + PIVOT_RECOVERY_STEP_PCT)
@@ -942,7 +980,7 @@ class RoverFollower:
                               recovery="pivot_pwm", attempted_pwm=self.pivot_pwm)
         if join_turn:
             if (error > 0) != left_turn:
-                raise RouteStop("Rotazione di aggancio oltre la tangente", confirmation="rotation")
+                raise RouteStop("Rotazione di aggancio oltre la tangente", confirmation="rotation_rejoin")
             self.previous = self.motors.commands(
                 speed_mps=min(0.05, self.cruise, self.max_speed),
                 curvature_1pm=math.copysign(math.nextafter(2.0 / self.motors.track_width_m, 0.0), error),

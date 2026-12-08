@@ -649,7 +649,15 @@ class WebReplay:
                         reason = "Tempo massimo della prova raggiunto"
                     snapshot = self.snapshot()
                     last_snapshot = snapshot
-                    command, plan = follower.step(*snapshot, tick, tick - last_step)
+                    if follower.pending_rejoin is not None:
+                        command, plan = await asyncio.to_thread(follower.step, *snapshot, tick, tick - last_step)
+                        if session.stop_reason or session.socket.closed:
+                            raise RouteStop(session.stop_reason or "Connessione chiusa")
+                        tick = time.monotonic()
+                        if tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
+                            raise RouteStop(PRESENCE_EXPIRED)
+                    else:
+                        command, plan = follower.step(*snapshot, tick, tick - last_step)
                     self.drive(*command)
                     last_command = command
                     session.drive_alert = plan.get("alert")

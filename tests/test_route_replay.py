@@ -364,9 +364,55 @@ class ActuationTests(unittest.TestCase):
         profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
         follower = RoverFollower(self.route, json.loads(profile_path.read_text(encoding="utf-8")), adaptive=True)
         follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, (0, 0), 0, 0, 0.2)
-        with self.assertRaisesRegex(RouteStop, "Rotazione IMU opposta"):
-            follower._pivot_step({}, 95, (0, 0), -5, 0.2, 0.2)
+        for pose in ((0, 0), (0.4, 0)):
+            with self.assertRaisesRegex(RouteStop, "Rotazione IMU opposta"):
+                follower._pivot_step({}, 95, pose, -5, 0.2, 0.2)
         self.assertEqual(follower.pivot_pwm, 40)
+
+    def test_failed_rotation_rejoins_forward_after_two_seconds_with_fresh_fix(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        east_scale = EARTH_RADIUS_M * math.pi / 180 * math.cos(math.radians(ORIGIN_LAT))
+
+        def snapshot(tick, quality="FIX"):
+            now = 100 + tick
+            return ({"lat": ORIGIN_LAT, "lon": ORIGIN_LON + 0.6 / east_scale,
+                     "rtk_status": quality, "last_update": now},
+                    {"source": "WT9011DCL", "heading_deg": 90, "last_update": now},
+                    {"connected": True, "age_seconds": 0.1}, now)
+
+        gps, *_ = snapshot(0)
+        reference = (0, {**gps, "fix_timestamp": gps["last_update"]})
+        for lose_fix in (False, True):
+            with self.subTest(lose_fix=lose_fix):
+                follower = RoverFollower(self.route, profile, approach_reference=reference, adaptive=True,
+                                          use_compass=True, confirm_faults=True, entry_radius=1.0)
+                follower.align(*snapshot(0))
+                follower.ordered.progress = 0.6
+                pose = follower._position(gps)
+                follower.pivot_start = ((pose[0], pose[1] - 0.4), -1, True)
+                follower.pivot_yaw = (0, -1)
+                follower.pivot_target = (pose[0], pose[1] + 1)
+                follower.previous = (-40, 40)
+                command, plan = follower.step(*snapshot(0), 0, 0.2)
+                self.assertEqual(command, (0, 0))
+                self.assertEqual(plan["recovery"], "forward_rejoin_wait")
+                self.assertIn("0.40/0.35 m", plan["alert"])
+                command, plan = follower.step(*snapshot(1.8), 1.8, 0.2)
+                self.assertEqual(command, (0, 0))
+                self.assertEqual(plan["recovery"], "forward_rejoin_wait")
+                if lose_fix:
+                    self.assertEqual(follower.step(*snapshot(2, "FLOAT"), 2, 0.2)[0], (0, 0))
+                    with self.assertRaisesRegex(RouteStop, "RTK FIX assente"):
+                        follower.step(*snapshot(3.2, "FLOAT"), 3.2, 0.2)
+                else:
+                    command, plan = follower.step(*snapshot(2), 2, 0.2)
+                    self.assertEqual(command, (0, 0))
+                    self.assertEqual(plan["recovery"], "forward_rejoin")
+                    self.assertGreater(follower.ordered.progress, 0.6)
+                    self.assertIsNone(follower.pivot_start)
+                    command, _ = follower.step(*snapshot(2.2), 2.2, 0.2)
+                    self.assertTrue(all(pct >= 40 for pct in command))
 
     def test_cross_track_recovery_requires_forward_and_geofence_safe_connector(self):
         ordered = OrderedRoute([(0, 0), (10, 0)])
