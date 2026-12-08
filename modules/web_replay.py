@@ -1,6 +1,7 @@
 """Supervised replay over the HP's existing control WebSocket."""
 
 import asyncio
+from collections import deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import json
@@ -16,8 +17,8 @@ from modules.follow_route import (
 from modules.geofence_store import load_geofence, normalize_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.replay_log import ReplayLog
-from modules.route_replay import WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
-from modules.witmotion import compass_heading
+from modules.route_replay import MAX_FIX_AGE_S, WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
+from modules.witmotion import MAX_AGE_S as COMPASS_MAX_AGE_S, compass_heading
 
 
 PROTOCOL = "terminator-replay-v3"
@@ -26,6 +27,7 @@ MEASURE_SECONDS = 10
 CALIBRATION_SECONDS = 120
 PRESENCE_EXPIRED = "Comando di presenza operatore scaduto"
 GUIDANCE_VIEW_PERIOD_S = 0.4
+TRACE_BUFFER_SIZE = 256
 WEB_REPLAY_HOLD_TIMEOUT_S = 2.0
 WEB_REPLAY_REPLY_TIMEOUT_S = 0.8
 RESUME_CACHE_SECONDS = 600
@@ -57,6 +59,28 @@ def snapshot_checks(gps, rtcm, now, **sensor_limits):
 
 def snapshot_valid(gps, rtcm, now):
     return all(check["ok"] for check in snapshot_checks(gps, rtcm, now).values())
+
+
+def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass):
+    gps, imu, _, now = snapshot
+    lat, lon, fix = gps.get("lat"), gps.get("lon"), gps.get("last_update")
+    lat = lat if type(lat) in (float, int) and abs(lat) <= 90 else None
+    lon = lon if type(lon) in (float, int) and abs(lon) <= 180 else None
+    age = sample_age(now, fix)
+    fix_valid = (lat is not None and lon is not None and gps.get("rtk_status") == "FIX"
+                 and age is not None and 0 <= age <= follower.sensor_limits.get("fix_max_age_s", MAX_FIX_AGE_S))
+    heading = None
+    with suppress(ValueError, TypeError, KeyError):
+        if use_compass:
+            heading = compass_heading(imu, now, max_age_s=follower.parameters.get("compass_max_age_s", COMPASS_MAX_AGE_S))
+        else:
+            heading = (90 - follower.heading_deg(imu)) % 360
+    return {"sequence": index, "timestamp": now, "lat": lat, "lon": lon,
+            "fix_timestamp": fix if age is not None else None, "fix_valid": fix_valid,
+            "rtk_status": gps.get("rtk_status"), "heading_deg": heading, "pwm": pwm,
+            "phase": plan.get("phase"), "cross_track_error_m": plan.get("cross_track_error_m"),
+            "progress_m": follower.ordered.progress if follower.ordered is not None else None,
+            "recovery": plan.get("recovery")}
 
 
 def measured_heading(samples):
@@ -529,6 +553,7 @@ class WebReplay:
         if self.owns_motors:
             raise RouteStop("È già in corso una riproduzione")
         generation = self.stop_generation
+        record_trace = data.get("record_trace") is True
         reference = session.reference
         stationary_compass = self.use_compass and stationary_compass
         progress = None
@@ -625,9 +650,9 @@ class WebReplay:
         self.resume_cache.pop(session.resume_key, None)
         session.stop_reason = None
         session.reset_presence()
-        session.task = asyncio.create_task(self.run(session, follower, run_seconds, validation))
+        session.task = asyncio.create_task(self.run(session, follower, run_seconds, validation, record_trace=record_trace))
 
-    async def run(self, session, follower, run_seconds, validation=None):
+    async def run(self, session, follower, run_seconds, validation=None, *, record_trace=False):
         validity = validation["remaining_seconds"] if validation else READY_TIMEOUT_S
         parameters = (validation or {}).get("parameters")
         deadline = time.monotonic() + min(READY_TIMEOUT_S, validity)
@@ -635,6 +660,10 @@ class WebReplay:
         view_task = None
         presence_task = None
         run_log = None
+        trace_buffer = deque(maxlen=TRACE_BUFFER_SIZE) if record_trace else None
+        trace_task = None
+        trace_count = 0
+        trace_last_snapshot = None
         incidents = []
         last_incident = None
         last_snapshot = None
@@ -654,7 +683,7 @@ class WebReplay:
                     if tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                         raise RouteStop(PRESENCE_EXPIRED)
                     if last_step is None:
-                        if self.log_dir is not None:
+                        if self.log_dir is not None and not record_trace:
                             mission = (session.replay_input or {}).get("mission", {})
                             run_log = ReplayLog(self.log_dir, mission=mission.get("mission"),
                                                 resumed=bool(validation and validation["resumed"]), parameters=parameters)
@@ -668,7 +697,8 @@ class WebReplay:
                         left, right, available = self.motion_state()
                         if left or right or not available:
                             raise RouteStop("Trazione cambiata durante il calcolo del raccordo. Valida di nuovo")
-                        await session.status("running", "Riproduzione in corso")
+                        await session.status("running", "Riproduzione in corso", trace_recording=record_trace,
+                                             trace_resumed=bool(validation and validation["resumed"]))
                         if session.stop_reason or time.monotonic() - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                             raise RouteStop(session.stop_reason or PRESENCE_EXPIRED)
                         tick = time.monotonic()
@@ -688,6 +718,13 @@ class WebReplay:
                         command, plan = follower.step(*snapshot, tick, tick - last_step)
                     self.drive(*command)
                     last_command = command
+                    if trace_buffer is not None:
+                        trace_buffer.append(trace_sample(follower, snapshot, command, plan, trace_count,
+                                                         use_compass=self.use_compass))
+                        trace_count += 1
+                        trace_last_snapshot = snapshot
+                        if trace_task is None:
+                            trace_task = asyncio.create_task(self.publish_trace(session, trace_buffer))
                     session.drive_alert = plan.get("alert")
                     incident = (plan.get("recovery"), plan.get("alert"))
                     if any(incident) and incident != last_incident:
@@ -746,7 +783,7 @@ class WebReplay:
             reason = "Errore nel controllo della trazione"
             print(f"[REPLAY] {type(exc).__name__}: {exc}")
         finally:
-            tasks = [task for task in (presence_task, view_task) if task is not None]
+            tasks = [task for task in (presence_task, view_task, trace_task) if task is not None]
             for task in tasks:
                 task.cancel()
             self.neutral()
@@ -775,12 +812,21 @@ class WebReplay:
                                           "max": WEB_REPLAY_HOLD_TIMEOUT_S * 1000, "unit": "ms"}
         if recovery_action is not None:
             details["recovery_action"] = recovery_action
+        if trace_buffer is not None:
+            if last_snapshot is not None and last_snapshot is not trace_last_snapshot:
+                trace_buffer.append(trace_sample(follower, last_snapshot, last_command, {}, trace_count,
+                                                 use_compass=self.use_compass))
+                trace_count += 1
+            details["trace_sample_count"] = trace_count
         if run_log is not None:
             gps = last_snapshot[0] if last_snapshot else {}
             run_log.finish(reason=reason, last_pwm=last_command, lat=gps.get("lat"), lon=gps.get("lon"),
                            checks=session.checks, **details)
             await asyncio.wait({run_log.task}, timeout=1.0)
         if not session.socket.closed:
+            if trace_buffer:
+                with suppress(ConnectionError, asyncio.TimeoutError):
+                    await session.status("trace_samples", "", samples=list(trace_buffer))
             with suppress(ConnectionError, asyncio.TimeoutError):
                 await session.status("stopped", reason, checks=session.checks,
                                      resume_available=session.resume_progress is not None,
@@ -803,6 +849,22 @@ class WebReplay:
             if self.owner is session:
                 self.stop("Connessione con l’operatore interrotta")
             print(f"[REPLAY] Invio presenza interrotto: {type(exc).__name__}", flush=True)
+
+    async def publish_trace(self, session, trace_buffer):
+        while not session.socket.closed:
+            if trace_buffer:
+                batch = list(trace_buffer)
+                try:
+                    await session.status("trace_samples", "", samples=batch)
+                except ConnectionError:
+                    return
+                except asyncio.TimeoutError:
+                    pass
+                else:
+                    # The producer may append while the send is in progress.
+                    while trace_buffer and trace_buffer[0]["sequence"] <= batch[-1]["sequence"]:
+                        trace_buffer.popleft()
+            await asyncio.sleep(GUIDANCE_VIEW_PERIOD_S)
 
     async def publish_guidance(self, session):
         previous = previous_alert = None
@@ -842,7 +904,7 @@ class WebReplay:
                     parameters = await asyncio.to_thread(parameter_capability, self.profile_path)
             await session.status("capabilities", "", manual=self.manual_drive is not None,
                                  nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key,
-                                 replay_parameters=parameters)
+                                 replay_parameters=parameters, trace_recording=True)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
                     continue

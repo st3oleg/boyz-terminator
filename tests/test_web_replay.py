@@ -58,6 +58,7 @@ class FakeSocket:
 
 class FakeFollower:
     sensor_limits = {}
+    ordered = None
     route = mission_route = None
     approaching = False
     repeat_loop = False
@@ -72,6 +73,9 @@ class FakeFollower:
 
     def reference_pose_delta(self, *_):
         return 0, 0
+
+    def heading_deg(self, _imu):
+        return 0
 
     def step(self, gps, *_):
         if gps["rtk_status"] != "FIX":
@@ -640,6 +644,55 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 1)
         self.assertEqual(self.commands.get_nowait(), (0, 0))
         self.assertIsNone(self.replay.owner)
+
+
+class TraceRecordingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_streams_drive_and_stop_samples_without_writing_a_file(self):
+        socket = FakeSocket()
+        session = ReplaySession(socket)
+        follower = FakeFollower()
+        fix = "FIX"
+        fix_at = time.time()
+        commands = asyncio.Queue()
+
+        def snapshot():
+            now = time.time()
+            return ({"lat": 45.9, "lon": 12.4, "rtk_status": fix, "last_update": fix_at}, {},
+                    {"connected": True, "age_seconds": 0.1}, now)
+
+        with tempfile.TemporaryDirectory() as path:
+            replay = WebReplay(snapshot, lambda: (0, 0, True), lambda *pwm: commands.put_nowait(pwm),
+                               lambda: commands.put_nowait((0, 0)), profile_path=ROOT / "profilo_guida.json",
+                               fence_path=ROOT / "Geofencing" / GEOFENCE, log_dir=path)
+            replay.owner = session
+            task = asyncio.create_task(replay.run(session, follower, 30, record_trace=True))
+            try:
+                await socket.until("ready")
+                self.assertTrue(commands.empty())
+                pulse = await socket.until("presence")
+                session.accept_hold(pulse["challenge"], time.monotonic())
+                self.assertTrue((await socket.until("running"))["trace_recording"])
+                samples = (await socket.until("trace_samples"))["samples"]
+                samples += (await socket.until("trace_samples"))["samples"]
+                self.assertGreaterEqual(len(samples), 2)
+                fix = "FLOAT"
+                fix_at = time.time()
+                while True:
+                    message = await asyncio.wait_for(socket.messages.get(), timeout=2)
+                    if message["state"] == "trace_samples":
+                        samples.extend(message["samples"])
+                    elif message["state"] == "stopped":
+                        break
+                self.assertEqual([sample["sequence"] for sample in samples], list(range(message["trace_sample_count"])))
+                first, last = samples[0], samples[-1]
+                self.assertEqual((first["lat"], first["lon"], first["heading_deg"], first["pwm"]), (45.9, 12.4, 90, (10, 10)))
+                self.assertTrue(first["fix_valid"])
+                self.assertFalse(last["fix_valid"])
+                self.assertEqual(last["fix_timestamp"], fix_at)
+                self.assertEqual(list(Path(path).iterdir()), [])
+            finally:
+                replay.stop("Fine test")
+                await asyncio.wait_for(task, timeout=2)
 
 
 class ContinuousReplayTest(unittest.IsolatedAsyncioTestCase):
