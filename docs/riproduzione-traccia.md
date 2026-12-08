@@ -104,6 +104,8 @@ Il Rover cerca un ingresso in avanti a partire dall'ultimo avanzamento sul ramo 
 
 ## Come segue la traccia
 
+Da **Parametri di prova** sull'HP puoi cambiare per una corsa look-ahead, guadagno sterzo, soglie laterali, velocità comandata e limiti della rotazione. Il Rover accetta i set soltanto con selezione HP valida, bussola e posa confermata a motori fermi. La crociera deve essere inferiore al limite comandato. Il fattore velocità si applica ai segmenti con velocità registrata. La soglia del geofence, le riserve di rotazione, le soglie sulla velocità misurata, il PWM e la rampa restano quelli di bordo. Il registro conserva il set impiegato, anche quando si riprende la corsa da un punto salvato.
+
 Il tempo di corsa disponibile cresce con la lunghezza della traccia, la lunghezza dell'eventuale raccordo e la velocità di crociera configurata. La validazione ammette anche stime superiori a quattro minuti per la traccia o a sei minuti con raccordo.
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.

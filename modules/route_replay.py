@@ -81,9 +81,10 @@ def _inside(point, polygon):
 class OrderedRoute:
     """Track progress on the active branch, including across a closed route's seam."""
 
-    def __init__(self, path, *, cyclic=False):
+    def __init__(self, path, *, cyclic=False, curve_lookahead=(WEB_LOOKAHEAD_AT_45_DEG_M, WEB_MIN_LOOKAHEAD_M)):
         self.path = path
         self.cyclic = cyclic
+        self.curve_lookahead = curve_lookahead
         self.distances = [0.0]
         for start, end in zip(path, path[1:]):
             self.distances.append(self.distances[-1] + math.dist(start, end))
@@ -153,8 +154,7 @@ class OrderedRoute:
 
         nominal_bearing = bearing(self.point_ahead(nominal))
         nominal_error = abs(nominal_bearing)
-        middle = min(WEB_LOOKAHEAD_AT_45_DEG_M, nominal)
-        minimum = min(WEB_MIN_LOOKAHEAD_M, nominal)
+        middle, minimum = (min(value, nominal) for value in self.curve_lookahead)
         if nominal_error <= 45:
             fraction = max(0.0, (nominal_error - 20) / 25)
             distance = nominal - (nominal - middle) * fraction

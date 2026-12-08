@@ -18,7 +18,8 @@ import time
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import PurePursuitController, latlon_to_local_xy
 from modules.route_replay import (
-    MAX_FIX_AGE_S, WEB_LOOKAHEAD_M, MotorCalibration, OrderedRoute, RouteReplay,
+    MAX_FIX_AGE_S, WEB_LOOKAHEAD_AT_45_DEG_M, WEB_LOOKAHEAD_M, WEB_MIN_LOOKAHEAD_M,
+    MotorCalibration, OrderedRoute, RouteReplay,
     _finite, load_mission, sample_age, sensor_checks,
 )
 
@@ -66,6 +67,43 @@ TRACTION_BOOST_STEP_PCT = 10
 TRACTION_BOOST_STILL_M = 0.10
 TRACTION_BOOST_STILL_MPS = 0.10
 TRACTION_BOOST_RESERVE_M = 2.0
+
+
+def replay_parameter_spec(profile):
+    speed = _finite(profile.get("max_speed_mps"), "velocità massima")
+    cruise = _finite(profile.get("cruise_mps"), "velocità di crociera")
+    fields = {
+        "lookahead_m": (WEB_LOOKAHEAD_M, 0.5, WEB_LOOKAHEAD_M),
+        "lookahead_45_m": (WEB_LOOKAHEAD_AT_45_DEG_M, 0.5, WEB_LOOKAHEAD_M),
+        "lookahead_70_m": (WEB_MIN_LOOKAHEAD_M, 0.5, WEB_LOOKAHEAD_M),
+        "steering_gain": (WEB_STEERING_GAIN, 0.8, WEB_STEERING_GAIN),
+        "track_error_m": (WEB_TRACK_ERROR_M, 0.25, WEB_TRACK_ERROR_M),
+        "approach_error_m": (WEB_APPROACH_ERROR_M, 0.25, WEB_APPROACH_ERROR_M),
+        "speed_scale": (1.0, 0.5, 1.0),
+        "max_speed_mps": (speed, min(0.30, speed), speed),
+        "cruise_mps": (cruise, min(0.10, cruise), speed),
+        "pivot_drift_m": (PIVOT_MAX_DRIFT_M, 0.10, PIVOT_MAX_DRIFT_M),
+        "pivot_seconds": (JOIN_TURN_MAX_SECONDS, 3.0, JOIN_TURN_MAX_SECONDS),
+    }
+    return {key: {"default": default, "min": minimum, "max": maximum}
+            for key, (default, minimum, maximum) in fields.items()}
+
+
+def replay_parameters(profile, overrides):
+    spec = replay_parameter_spec(profile)
+    if not isinstance(overrides, dict) or not overrides.keys() <= spec.keys():
+        raise ValueError("Set di prova non valido")
+    values = {key: limits["default"] for key, limits in spec.items()}
+    for key, value in overrides.items():
+        limits = spec[key]
+        if type(value) not in (int, float) or not limits["min"] <= value <= limits["max"]:
+            raise ValueError(f"Parametro {key} fuori dai limiti del Rover")
+        values[key] = value
+    if not values["lookahead_70_m"] <= values["lookahead_45_m"] <= values["lookahead_m"]:
+        raise ValueError("Le tre distanze di look-ahead devono diminuire da 20° a 70°")
+    if not values["cruise_mps"] < values["max_speed_mps"]:
+        raise ValueError("La crociera deve essere inferiore alla velocità massima del set")
+    return values
 
 
 class RouteStop(Exception):
@@ -307,7 +345,7 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_pro
 class RoverFollower:
     def __init__(self, route, profile, *, approach_reference=None, straight=False, entry_radius=None,
                  allow_loop=False, adaptive=False, resume_from_m=None, gnss_heading_only=False,
-                 use_compass=False, join_nearby=False, confirm_faults=False):
+                 use_compass=False, join_nearby=False, confirm_faults=False, parameters=None):
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
         if profile.get("wheels_verified") is not True:
@@ -316,6 +354,7 @@ class RoverFollower:
             raise ValueError("Trazione non abilitata: arresto fisico da verificare")
         self.route = route
         self.mission_route = route
+        self.parameters = parameters or replay_parameters(profile, {})
         self.approach_reference = approach_reference
         self.straight = straight
         self.entry_radius = entry_radius if entry_radius is not None else (STRAIGHT_ENTRY_RADIUS_M if straight else 0.5)
@@ -368,6 +407,8 @@ class RoverFollower:
             raise ValueError("Velocita o margine di arresto fuori dai limiti della prova")
         if not 0 < self.slowdown_speed < self.fix_speed_limit:
             raise ValueError("La velocita iniziale di riduzione deve essere inferiore al limite")
+        self.cruise = self.parameters["cruise_mps"]
+        self.max_speed = self.parameters["max_speed_mps"]
         self.run_seconds = max(120.0, 30.0 + 1.25 * route.length_m / self.cruise)
 
         motor_profile = profile.get("motor_calibration")
@@ -424,7 +465,9 @@ class RoverFollower:
         """Anchor live IMU yaw to the departure direction after manual alignment."""
         self._fix_epoch(gps)
         if self.loop or self.adaptive or self.resume_from_m is not None:
-            self.ordered = OrderedRoute(self.mission_route.path, cyclic=self.repeat_loop)
+            self.ordered = OrderedRoute(self.mission_route.path, cyclic=self.repeat_loop, curve_lookahead=(
+                self.parameters["lookahead_45_m"], self.parameters["lookahead_70_m"],
+            ))
         start = self.route.path[0]
         pose = self._position(gps)
         distance = math.dist(pose, start)
@@ -463,7 +506,7 @@ class RoverFollower:
                 self.ordered.progress = self.join_progress_m
                 if self.use_compass:
                     self.join_arrival_heading = math.degrees(route_tangent(self.ordered, self.join_progress_m))
-                    self.run_seconds += JOIN_TURN_MAX_SECONDS
+                    self.run_seconds += self.parameters["pivot_seconds"]
                 if connector is not None:
                     self._set_approach(*connector)
                     self.route.controller = PurePursuitController(1.0)
@@ -523,7 +566,7 @@ class RoverFollower:
             self.gnss_heading_deg = self._compass_yaw(imu, now)
         cross_limit = 0.8
         if self.adaptive:
-            cross_limit = WEB_APPROACH_ERROR_M if self.approaching else WEB_TRACK_ERROR_M
+            cross_limit = self.parameters["approach_error_m" if self.approaching else "track_error_m"]
         pivot_target = self.pivot_target
         join_turn = False
         if not self.approaching and self.join_arrival_heading is not None:
@@ -803,14 +846,14 @@ class RoverFollower:
         remaining = max(result["goal_distance_m"], result.get("remaining_route_m", 0))
         recorded_speed = (self.route.recorded_speed_near(self.ordered)
                           if self.adaptive and not self.approaching else None)
-        speed = (self.cruise if recorded_speed is None else recorded_speed)
+        speed = self.cruise if recorded_speed is None else recorded_speed * self.parameters["speed_scale"]
         if not self.approaching and not self.repeat_loop:
             speed *= min(1.0, remaining / 1.5)
         curvature = result["curvature_1pm"]
         if self.adaptive and not self.approaching:
             maximum = math.nextafter(2.0 / self.motors.track_width_m, 0.0)
             if self.gnss_heading_only:
-                curvature *= WEB_STEERING_GAIN
+                curvature *= self.parameters["steering_gain"]
             curvature = max(-maximum, min(maximum, curvature))
             if recorded_speed is None:
                 speed *= max(0.4, result["lookahead_m"] / self.route.controller.lookahead_m)
@@ -950,12 +993,13 @@ class RoverFollower:
         turn = angle_delta(yaw - last_yaw)
         if abs(turn) >= 5 and (turn > 0) != left_turn:
             raise RouteStop("Rotazione IMU opposta al comando", confirmation="rotation")
-        drift_limit = self.join_turn_drift if join_turn else PIVOT_MAX_DRIFT_M
+        drift_limit = self.parameters["pivot_drift_m"] + (self.motors.track_width_m if join_turn else 0)
+        duration_limit = self.parameters["pivot_seconds"]
         drift = math.dist(pose, start_pose)
         duration = tick - started
-        if drift > drift_limit or duration > JOIN_TURN_MAX_SECONDS:
+        if drift > drift_limit or duration > duration_limit:
             raise RouteStop(f"Rotazione oltre i limiti di spostamento o durata "
-                            f"({drift:.2f}/{drift_limit:.2f} m, {duration:.1f}/{JOIN_TURN_MAX_SECONDS:g} s)",
+                            f"({drift:.2f}/{drift_limit:.2f} m, {duration:.1f}/{duration_limit:g} s)",
                             confirmation="rotation_rejoin")
         if abs(error) <= JOIN_ALIGNMENT_DEG:
             self.pivot_start = None

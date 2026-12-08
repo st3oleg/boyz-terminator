@@ -258,6 +258,38 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             self.replay.stop("Fine test")
             await self.session.task
 
+    async def test_hub_parameters_require_stationary_validation_and_reach_the_controller(self):
+        gps, _, rtcm, now = self.snapshot()
+        gps["lon"] = self.longitude_at(7.0)
+        self.replay.use_compass = True
+        self.replay.snapshot = lambda: (
+            gps, {"source": "WT9011DCL", "heading_deg": 90, "last_update": now}, rtcm, now,
+        )
+        self.replay.drive = lambda *_: self.fail("La validazione non deve comandare i motori")
+        selection = self.replay.store_hub_selection(self.session.replay_input["mission"],
+                                                    self.session.replay_input["geofence"])
+        parameters = {"lookahead_m": 1.5, "lookahead_45_m": 1.0, "max_speed_mps": 0.35,
+                      "track_error_m": 0.6, "pivot_seconds": 10}
+        data = {"hub_selection": selection, "parameters": parameters}
+        with self.assertRaisesRegex(RouteStop, "posa confermata a motori fermi"):
+            await self.replay.prepare(self.session, data, join_nearby=True)
+        self.assertIsNone(self.replay.owner)
+        with patch.object(self.replay, "confirm_resume_stationary", return_value=gps) as confirm:
+            with self.assertRaisesRegex(ValueError, "max_speed_mps fuori dai limiti"):
+                await self.replay.prepare(self.session, {**data, "parameters": {"max_speed_mps": 0.8}},
+                                          join_nearby=True, stationary_compass=True)
+            await self.replay.prepare(self.session, data, join_nearby=True, stationary_compass=True)
+        try:
+            ready = await self.session.socket.until("ready")
+            accepted = ready["validation"]["parameters"]
+            self.assertEqual({key: accepted[key] for key in parameters}, parameters)
+            self.assertEqual(ready["validation"]["guidance"]["lookahead_m"], 1.5)
+            self.assertEqual(self.session.replay_input["parameters"], accepted)
+            self.assertEqual(confirm.await_count, 2)
+        finally:
+            self.replay.stop("Fine test")
+            await self.session.task
+
     async def test_stationary_compass_requires_a_fresh_calibrated_heading(self):
         gps, _, _, _ = self.snapshot()
         self.replay.use_compass = True

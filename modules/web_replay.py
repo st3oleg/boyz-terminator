@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from modules.follow_route import (
     HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S,
-    RouteStop, RoverFollower, angle_delta,
+    RouteStop, RoverFollower, angle_delta, replay_parameter_spec, replay_parameters,
 )
 from modules.geofence_store import load_geofence, normalize_geofence
 from modules.pure_pursuit import latlon_to_local_xy
@@ -88,22 +88,33 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
         clearance = _finite(profile.get("clearance_m"), "margine di arresto")
         if clearance < 0.75:
             raise ValueError("Margine di arresto inferiore al minimo del geofence")
+        parameters = replay_parameters(profile, data.get("parameters", {}))
     with check(checks, "mission", "Geometria compatibile con il margine del profilo"):
-        route = build_route(data, local_fence, clearance, None if hub_selection else selected_fence)
+        route = build_route(data, local_fence, clearance, None if hub_selection else selected_fence,
+                            lookahead=parameters["lookahead_m"])
     with check(checks, "profile", f"Profilo motori verificato · margine {clearance:g} m"):
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
                              resume_from_m=resume_from_m, gnss_heading_only=True, use_compass=use_compass,
-                             join_nearby=join_nearby, confirm_faults=confirm_faults)
+                             join_nearby=join_nearby, confirm_faults=confirm_faults, parameters=parameters)
 
 
-def build_route(data, local_fence, clearance, selected_fence):
+def build_route(data, local_fence, clearance, selected_fence, *, lookahead=WEB_LOOKAHEAD_M):
     mission = data.get("mission")
     if (not isinstance(mission, dict) or not isinstance(mission.get("points"), list)
             or any(not isinstance(point, dict) for point in mission["points"])):
         raise ValueError("Missione non valida")
-    return RouteReplay(mission, local_fence, lookahead_m=WEB_LOOKAHEAD_M, margin_m=clearance,
+    return RouteReplay(mission, local_fence, lookahead_m=lookahead, margin_m=clearance,
                        selected_geofence=selected_fence)
+
+
+def parameter_capability(profile_path):
+    profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
+    motor = profile["motor_calibration"]
+    return {"fields": replay_parameter_spec(profile), "limits": {
+        "pwm_min": motor.get("min_pct", 0), "pwm_max": motor.get("max_pct", 40),
+        "ramp_pct_per_s": motor.get("ramp_pct_per_s", 20), "clearance_m": profile["clearance_m"],
+    }}
 
 
 def guidance_view_frame(ordered, progress, pose, heading, connector, plan):
@@ -545,6 +556,8 @@ class WebReplay:
         elif stationary_compass:
             with check(session.checks, "position", "Due nuovi FIX confermati a motori fermi"):
                 stopped = await self.confirm_resume_stationary(session)
+        if "parameters" in data and (not stationary_compass or "hub_selection" not in data):
+            raise RouteStop("Per usare un set di prova serve una selezione HP e una posa confermata a motori fermi")
         if stationary_compass:
             with check(session.checks, "orientation", "Bussola WT9011DCL verificata"):
                 _, imu, _, now = self.snapshot()
@@ -566,7 +579,10 @@ class WebReplay:
                 if selection is None or selection[0] <= time.monotonic():
                     raise RouteStop("Selezione HP scaduta. Conferma di nuovo la traccia e il geofence in Gestione")
             _, mission, geofence = selection
-            data = {"hub_selection": key, "mission": mission, "geofence": geofence}
+            approved = {"hub_selection": key, "mission": mission, "geofence": geofence}
+            if "parameters" in data:
+                approved["parameters"] = data["parameters"]
+            data = approved
         follower = await asyncio.to_thread(build_follower, data, reference, self.profile_path,
                                            self.fence_path, session.checks, resume_from_m=progress,
                                            use_compass=self.use_compass, join_nearby=join_nearby,
@@ -589,8 +605,10 @@ class WebReplay:
                       "entry_radius_m": follower.approach_goal,
                       "join_progress_m": follower.join_progress_m,
                       "approach": approach, "guidance": guidance, "resumed": resume,
-                      "remaining_seconds": remaining}
+                      "remaining_seconds": remaining, "parameters": follower.parameters}
         if not resume:
+            if "parameters" in data:
+                data["parameters"] = follower.parameters
             self.resume_cache.pop(session.resume_key, None)
             session.replay_input = data
             session.resume_progress = session.resume_reference = None
@@ -603,6 +621,7 @@ class WebReplay:
 
     async def run(self, session, follower, run_seconds, validation=None):
         validity = validation["remaining_seconds"] if validation else READY_TIMEOUT_S
+        parameters = (validation or {}).get("parameters")
         deadline = time.monotonic() + min(READY_TIMEOUT_S, validity)
         last_step = None
         view_task = None
@@ -629,7 +648,7 @@ class WebReplay:
                         if self.log_dir is not None:
                             mission = (session.replay_input or {}).get("mission", {})
                             run_log = ReplayLog(self.log_dir, mission=mission.get("mission"),
-                                                resumed=bool(validation and validation["resumed"]))
+                                                resumed=bool(validation and validation["resumed"]), parameters=parameters)
                         # Replan on the first hold against the actual starting pose.
                         follower.route = follower.mission_route
                         follower.approaching = False
@@ -749,6 +768,7 @@ class WebReplay:
                                      resume_available=session.resume_progress is not None,
                                      interruptions=session.interruptions, view=session.guidance_frame,
                                      diagnostics={"events": incidents, "last_pwm": last_command,
+                                                  "parameters": parameters,
                                                   "log_file": run_log.path.name if run_log else None}
                                      if last_step is not None else None, **details)
 
@@ -798,8 +818,13 @@ class WebReplay:
         session = ReplaySession(ws)
         self.sessions.add(session)
         try:
+            parameters = None
+            if self.use_compass:
+                with suppress(AttributeError, KeyError, OSError, TypeError, ValueError):
+                    parameters = await asyncio.to_thread(parameter_capability, self.profile_path)
             await session.status("capabilities", "", manual=self.manual_drive is not None,
-                                 nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key)
+                                 nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key,
+                                 replay_parameters=parameters)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
                     continue
