@@ -18,7 +18,7 @@ import time
 from modules.geofence_store import load_geofence
 from modules.pure_pursuit import PurePursuitController, latlon_to_local_xy
 from modules.route_replay import (
-    MAX_FIX_AGE_S, WEB_LOOKAHEAD_AT_45_DEG_M, WEB_LOOKAHEAD_M, WEB_MIN_LOOKAHEAD_M,
+    MAX_FIX_AGE_S, MAX_RTCM_AGE_S, WEB_LOOKAHEAD_AT_45_DEG_M, WEB_LOOKAHEAD_M, WEB_MIN_LOOKAHEAD_M,
     MotorCalibration, OrderedRoute, RouteReplay,
     _finite, load_mission, sample_age, sensor_checks,
 )
@@ -69,9 +69,16 @@ TRACTION_BOOST_STILL_MPS = 0.10
 TRACTION_BOOST_RESERVE_M = 2.0
 
 
-def replay_parameter_spec(profile):
+def replay_parameter_spec(profile, *, extended=True):
     speed = _finite(profile.get("max_speed_mps"), "velocità massima")
     cruise = _finite(profile.get("cruise_mps"), "velocità di crociera")
+    clearance = _finite(profile.get("clearance_m"), "margine di arresto")
+    motor = profile.get("motor_calibration", {})
+    pwm_min = _finite(motor.get("min_pct", 0), "soglia di trazione")
+    pwm_max = _finite(motor.get("max_pct", 40), "limite PWM")
+    ramp = _finite(motor.get("ramp_pct_per_s", 20), "rampa PWM")
+    if pwm_max > 70 or ramp < 5:
+        raise ValueError("La prova richiede limite PWM al massimo 70% e rampa di almeno 5%/s")
     fields = {
         "lookahead_m": (WEB_LOOKAHEAD_M, 0.5, WEB_LOOKAHEAD_M),
         "lookahead_45_m": (WEB_LOOKAHEAD_AT_45_DEG_M, 0.5, WEB_LOOKAHEAD_M),
@@ -85,6 +92,16 @@ def replay_parameter_spec(profile):
         "pivot_drift_m": (PIVOT_MAX_DRIFT_M, 0.10, PIVOT_MAX_DRIFT_M),
         "pivot_seconds": (JOIN_TURN_MAX_SECONDS, 3.0, JOIN_TURN_MAX_SECONDS),
     }
+    if extended:
+        fields.update({
+            "pwm_min_pct": (pwm_min, pwm_min, pwm_max),
+            "pwm_max_pct": (pwm_max, min(pwm_max, max(1, pwm_min)), pwm_max),
+            "accel_pct_per_s": (ramp, 5, ramp),
+            "clearance_m": (clearance, clearance, max(clearance, 100)),
+            "fix_max_age_s": (MAX_FIX_AGE_S, 0.1, MAX_FIX_AGE_S),
+            "rtcm_max_age_s": (MAX_RTCM_AGE_S, 0.1, MAX_RTCM_AGE_S),
+            "compass_max_age_s": (COMPASS_MAX_AGE_S, 0.1, COMPASS_MAX_AGE_S),
+        })
     return {key: {"default": default, "min": minimum, "max": maximum}
             for key, (default, minimum, maximum) in fields.items()}
 
@@ -103,6 +120,11 @@ def replay_parameters(profile, overrides):
         raise ValueError("Le tre distanze di look-ahead devono diminuire da 20° a 70°")
     if not values["cruise_mps"] < values["max_speed_mps"]:
         raise ValueError("La crociera deve essere inferiore alla velocità massima del set")
+    if values["pwm_min_pct"] > values["pwm_max_pct"]:
+        raise ValueError("Il PWM minimo di trazione deve essere al massimo pari al PWM massimo")
+    for key in ("pwm_min_pct", "pwm_max_pct"):
+        if values[key] != spec[key]["default"] and not float(values[key]).is_integer():
+            raise ValueError(f"Il parametro {key} richiede una percentuale intera")
     return values
 
 
@@ -359,7 +381,8 @@ class RoverFollower:
             raise ValueError("Trazione non abilitata: arresto fisico da verificare")
         self.route = route
         self.mission_route = route
-        self.parameters = parameters or replay_parameters(profile, {})
+        self.parameters = replay_parameters(profile, {} if parameters is None else parameters)
+        self.sensor_limits = {key: self.parameters[key] for key in ("fix_max_age_s", "rtcm_max_age_s")}
         self.approach_reference = approach_reference
         self.straight = straight
         self.entry_radius = entry_radius if entry_radius is not None else (STRAIGHT_ENTRY_RADIUS_M if straight else 0.5)
@@ -407,7 +430,7 @@ class RoverFollower:
                                              "velocita iniziale di riduzione GNSS RMC")
             if not 0 < self.rmc_slowdown_speed < self.rmc_speed_limit:
                 raise ValueError("Soglie velocita GNSS RMC non valide")
-        self.clearance = _finite(profile.get("clearance_m"), "margine di arresto")
+        self.clearance = self.parameters["clearance_m"]
         if not (0 < self.cruise < self.max_speed <= 0.7 and self.clearance >= route.margin_m):
             raise ValueError("Velocita o margine di arresto fuori dai limiti della prova")
         if not 0 < self.slowdown_speed < self.fix_speed_limit:
@@ -419,11 +442,11 @@ class RoverFollower:
         motor_profile = profile.get("motor_calibration")
         if not isinstance(motor_profile, dict):
             raise ValueError("Manca la calibrazione SX/DX")
-        self.motors = MotorCalibration(**motor_profile)
+        self.motors = MotorCalibration(**{**motor_profile, "max_pct": self.parameters["pwm_max_pct"]},
+                                       target_min_pct=self.parameters["pwm_min_pct"],
+                                       accel_pct_per_s=self.parameters["accel_pct_per_s"])
         self.allow_pivot = (adaptive and (use_compass or not self.gnss_heading_only)
                             and self.motors.reverse_curves is not None)
-        if self.motors.max_pct > 70 or self.motors.ramp_pct_per_s < 5:
-            raise ValueError("La prova richiede limite PWM al massimo 70% e rampa di almeno 5%/s")
         self.yaw_offset = None
         self.previous = (0, 0)
         self.progress_pose = None
@@ -560,10 +583,15 @@ class RoverFollower:
         return self.motors.track_width_m + PIVOT_MAX_DRIFT_M
 
     def _compass_yaw(self, imu, now):
-        heading = compass_heading(imu, now)
+        max_age = self.parameters["compass_max_age_s"]
+        heading = compass_heading(imu, now, max_age_s=max_age)
         if heading is None:
             detail = "Bussola WT9011DCL assente, scaduta o da calibrare"
-            raise RouteStop(detail, checks={"orientation": {"ok": False, "detail": detail}}, confirmation="imu")
+            age = sample_age(now, imu.get("last_update"))
+            check = {"ok": False, "detail": detail}
+            if age is not None and (age < 0 or age > max_age):
+                check.update(actual=age, min=0, max=max_age, unit="s")
+            raise RouteStop(detail, checks={"orientation": check}, confirmation="imu")
         return 90 - heading
 
     def _guidance(self, gps, imu, rtcm, now, offset):
@@ -601,6 +629,7 @@ class RoverFollower:
             initial_window_m=self.entry_radius if (
                 self.use_compass and self.allow_pivot and self.resume_from_m is None and not self.join_nearby
             ) else 0,
+            **self.sensor_limits,
         )
         if self.gnss_heading_only:
             if not self.use_compass:
@@ -744,7 +773,7 @@ class RoverFollower:
         speeds = None
         if self.confirm_faults:
             checks = sensor_checks(gps.get("rtk_status"), sample_age(now, gps.get("last_update")),
-                                   rtcm.get("connected"), rtcm.get("age_seconds"), None)
+                                   rtcm.get("connected"), rtcm.get("age_seconds"), None, **self.sensor_limits)
             for key in ("rtk", "rtcm"):
                 if not checks[key]["ok"]:
                     raise RouteStop(checks[key]["detail"], checks={
@@ -839,7 +868,7 @@ class RoverFollower:
         if self.progress_pose is None or math.dist(pose, self.progress_pose) >= 0.2:
             self.progress_pose, self.progress_at = pose, tick
         traction_boost = (
-            self.adaptive and self.use_compass and self.confirm_faults and self.motors.min_pct >= 40
+            self.adaptive and self.use_compass and self.confirm_faults and self.motors.start_pct >= 40
             and self.motors.min_pct < self.motors.max_pct
             and tick - self.progress_at >= TRACTION_BOOST_AFTER_S
             and speed_ceiling == self.max_speed
@@ -992,10 +1021,11 @@ class RoverFollower:
         if self.pivot_start is None or not ((left > 0 and right == 0) or (right > 0 and left == 0)):
             return
         age = sample_age(now, imu.get("last_update"))
-        if age is None or not 0 <= age < COMPASS_MAX_AGE_S:
+        max_age = self.parameters["compass_max_age_s"]
+        if age is None or not 0 <= age < max_age:
             return
         rate = math.copysign(JOIN_TURN_PREDICTION_DEG_PER_S, right - left)
-        horizon = min(PERIOD_S, COMPASS_MAX_AGE_S - age)
+        horizon = min(PERIOD_S, max_age - age)
         heading = yaw + rate * age
         next_heading = heading + rate * horizon
         start, end = map(math.radians, (heading, next_heading))
@@ -1049,7 +1079,7 @@ class RoverFollower:
         if abs(turn) >= 5:
             self.pivot_yaw = (yaw, tick)
         else:
-            recovery = self.adaptive and self.pivot_pwm >= 40
+            recovery = self.adaptive and self.motors.start_pct >= 40
             if tick - last_turn > (PIVOT_RECOVERY_STEP_S if recovery else 4):
                 if not recovery or self.pivot_pwm >= self.motors.max_pct:
                     raise RouteStop("Nessuna rotazione IMU nonostante il comando", confirmation="rotation_rejoin")

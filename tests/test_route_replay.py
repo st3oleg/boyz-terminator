@@ -345,6 +345,18 @@ class ActuationTests(unittest.TestCase):
                                   "right_curve": [[0, 0], [1, 50]]},
         }
 
+    def test_trial_pwm_floor_and_acceleration_keep_the_calibrated_start_and_braking(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        follower = RoverFollower(self.route, profile, adaptive=True, parameters={
+            "pwm_min_pct": 45, "pwm_max_pct": 52, "accel_pct_per_s": 5,
+        })
+        motors = follower.motors
+        self.assertEqual(motors.pivot(True, 0.2, (0, 0), traction_pct=50), (-40, 40))
+        self.assertEqual(motors.pivot(True, 0.2, (-40, 40), traction_pct=50), (-41, 41))
+        self.assertEqual(motors.pivot(True, 0.5, (-51, 51), traction_pct=70), (-52, 52))
+        self.assertEqual(motors.pivot(True, 0.2, (-52, 52), traction_pct=0), (-48, 48))
+
     def test_pivot_tries_all_profile_pwm_steps_before_stopping(self):
         profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
         profile = json.loads(profile_path.read_text(encoding="utf-8"))

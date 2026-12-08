@@ -52,11 +52,12 @@ def _freshness(label, age, limit):
     return {"ok": ok, "detail": detail, "actual": age, "min": 0, "max": limit, "unit": "s"}
 
 
-def sensor_checks(rtk_status, fix_age, rtcm_connected, rtcm_age, imu_age):
-    rtk = (_freshness("RTK FIX", fix_age, MAX_FIX_AGE_S) if rtk_status == "FIX"
+def sensor_checks(rtk_status, fix_age, rtcm_connected, rtcm_age, imu_age, *,
+                  fix_max_age_s=MAX_FIX_AGE_S, rtcm_max_age_s=MAX_RTCM_AGE_S):
+    rtk = (_freshness("RTK FIX", fix_age, fix_max_age_s) if rtk_status == "FIX"
            else {"ok": False, "detail": f"RTK FIX assente (stato {rtk_status or 'sconosciuto'})",
                  "actual": rtk_status, "expected": "FIX"})
-    rtcm = (_freshness("Correzioni RTCM", rtcm_age, MAX_RTCM_AGE_S) if rtcm_connected
+    rtcm = (_freshness("Correzioni RTCM", rtcm_age, rtcm_max_age_s) if rtcm_connected
             else {"ok": False, "detail": "Correzioni RTCM non connesse",
                   "actual": rtcm_connected, "expected": True})
     return {"rtk": rtk, "rtcm": rtcm, "imu": _freshness("IMU", imu_age, MAX_IMU_AGE_S)}
@@ -367,13 +368,15 @@ class RouteReplay:
                 speed_kmh=None, course_over_ground_deg=None, course_age_seconds=None,
                 goal_radius_m=0.5, measured_heading_deg=None, require_compass=False, entry_extension_m=0, ordered=None,
                 adaptive=False, cross_limit_m=0.8, allow_pivot=False,
-                pivot_target=None, pivot_threshold_deg=90, initial_window_m=0):
+                pivot_target=None, pivot_threshold_deg=90, initial_window_m=0,
+                fix_max_age_s=MAX_FIX_AGE_S, rtcm_max_age_s=MAX_RTCM_AGE_S):
         """Check pose and geometry before choosing a target. A None limit reports cross-track error only."""
         result = {"ready": False, "reason": "", "target": None, "curvature_1pm": None,
                   "cross_track_error_m": None, "boundary_clearance_m": None,
                   "goal_distance_m": None, "heading_source": None}
         checks = sensor_checks(rtk_status, sample_age(now, fix_timestamp), rtcm_connected,
-                               rtcm_age_seconds, imu_age_seconds)
+                               rtcm_age_seconds, imu_age_seconds, fix_max_age_s=fix_max_age_s,
+                               rtcm_max_age_s=rtcm_max_age_s)
         result["sensor_checks"] = checks
         for name in ("rtk", "rtcm"):
             if not checks[name]["ok"]:
@@ -541,14 +544,19 @@ class MotorCalibration:
     """
 
     def __init__(self, *, track_width_m, left_curve, right_curve,
-                 max_pct=40, min_pct=0, ramp_pct_per_s=20, left_reverse_curve=None, right_reverse_curve=None):
+                 max_pct=40, min_pct=0, ramp_pct_per_s=20, left_reverse_curve=None, right_reverse_curve=None,
+                 target_min_pct=None, accel_pct_per_s=None):
         self.track_width_m = _finite(track_width_m, "carreggiata")
         self.max_pct = _finite(max_pct, "limite motori")
-        self.min_pct = _finite(min_pct, "soglia di trazione")
+        self.start_pct = _finite(min_pct, "soglia di avvio calibrata")
+        self.min_pct = self.start_pct if target_min_pct is None else _finite(target_min_pct, "soglia di trazione")
         self.ramp_pct_per_s = _finite(ramp_pct_per_s, "rampa")
+        self.accel_pct_per_s = (self.ramp_pct_per_s if accel_pct_per_s is None
+                                else _finite(accel_pct_per_s, "rampa di accelerazione"))
         if not (0.1 <= self.track_width_m <= 3.0 and 0 < self.max_pct <= 100
-                and self.min_pct.is_integer() and 0 <= self.min_pct <= self.max_pct
-                and 0 < self.ramp_pct_per_s <= 100):
+                and self.start_pct.is_integer() and self.min_pct.is_integer()
+                and 0 <= self.start_pct <= self.min_pct <= self.max_pct
+                and 0 < self.accel_pct_per_s <= self.ramp_pct_per_s <= 100):
             raise ValueError("Parametri motore fuori intervallo")
         self.left_curve = self._curve(left_curve)
         self.right_curve = self._curve(right_curve)
@@ -670,22 +678,23 @@ class MotorCalibration:
         return math.copysign(min(abs(curvature), 2 * ratio / self.track_width_m), curvature)
 
     def _ramp(self, left, right, elapsed, previous_left_pct, previous_right_pct):
-        max_step = self.ramp_pct_per_s * elapsed
         return (
-            self._ramp_wheel(left, _finite(previous_left_pct, "comando precedente SX"), max_step),
-            self._ramp_wheel(right, _finite(previous_right_pct, "comando precedente DX"), max_step),
+            self._ramp_wheel(left, _finite(previous_left_pct, "comando precedente SX"), elapsed),
+            self._ramp_wheel(right, _finite(previous_right_pct, "comando precedente DX"), elapsed),
         )
 
-    def _ramp_wheel(self, target, previous, max_step):
+    def _ramp_wheel(self, target, previous, elapsed):
         if self.min_pct and target:
             if target * previous < 0:
                 target = 0
-            elif previous == 0:
-                return int(math.copysign(self.min_pct, target))
+            elif previous == 0 and self.start_pct:
+                return int(math.copysign(self.start_pct, target))
             else:
                 target = math.copysign(max(abs(target), self.min_pct), target)
+        accelerating = abs(target) > abs(previous) and target * previous >= 0
+        max_step = (self.accel_pct_per_s if accelerating else self.ramp_pct_per_s) * elapsed
         output = round(max(previous - max_step, min(previous + max_step, target)))
-        return output if abs(output) >= self.min_pct else 0
+        return output if abs(output) >= self.start_pct else 0
 
     def _speed_at_pwm(self, curve, pwm):
         limit = min(pwm, self.max_pct, curve[-1][1])

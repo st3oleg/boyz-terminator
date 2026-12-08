@@ -12,11 +12,11 @@ SAMPLE_PATH = Path("/run/terminator-witmotion/sample.json")
 SOURCE = "WT9011DCL"
 
 
-def compass_heading(data, now):
+def compass_heading(data, now, *, max_age_s=MAX_AGE_S):
     heading = data.get("heading_deg")
     stamp = data.get("last_update", 0)
     if (data.get("source") == SOURCE and isinstance(heading, (int, float))
-            and 0 <= heading < 360 and 0 <= now - stamp <= MAX_AGE_S):
+            and 0 <= heading < 360 and 0 <= now - stamp <= max_age_s):
         return heading
     return None
 

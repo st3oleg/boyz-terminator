@@ -7,12 +7,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from modules.follow_route import GEOFENCE, HOLD_TIMEOUT_S, RouteStop
+from modules.follow_route import GEOFENCE, HOLD_TIMEOUT_S, RouteStop, replay_parameters
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import OrderedRoute
 from modules.web_replay import (
     RESUME_CACHE_SECONDS, WEB_REPLAY_HOLD_TIMEOUT_S, WEB_REPLAY_REPLY_TIMEOUT_S,
-    ReplaySession, WebReplay, build_follower, guidance_view_frame,
+    ReplaySession, WebReplay, build_follower, guidance_view_frame, parameter_capability,
 )
 
 
@@ -57,6 +57,7 @@ class FakeSocket:
 
 
 class FakeFollower:
+    sensor_limits = {}
     route = mission_route = None
     approaching = False
     repeat_loop = False
@@ -273,7 +274,9 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         selection = self.replay.store_hub_selection(self.session.replay_input["mission"],
                                                     self.session.replay_input["geofence"])
         parameters = {"lookahead_m": 1.5, "lookahead_45_m": 1.0, "max_speed_mps": 0.35,
-                      "track_error_m": 0.6, "pivot_seconds": 10}
+                      "track_error_m": 0.6, "pivot_seconds": 10, "pwm_min_pct": 42,
+                      "pwm_max_pct": 52, "accel_pct_per_s": 10, "clearance_m": 1.1,
+                      "fix_max_age_s": 0.5, "rtcm_max_age_s": 1.0, "compass_max_age_s": 0.25}
         data = {"hub_selection": selection, "parameters": parameters}
         with self.assertRaisesRegex(RouteStop, "posa confermata a motori fermi"):
             await self.replay.prepare(self.session, data, join_nearby=True)
@@ -288,11 +291,40 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             accepted = ready["validation"]["parameters"]
             self.assertEqual({key: accepted[key] for key in parameters}, parameters)
             self.assertEqual(ready["validation"]["guidance"]["lookahead_m"], 1.5)
+            self.assertEqual(ready["checks"]["rtk"]["max"], 0.5)
+            self.assertEqual(ready["checks"]["rtcm"]["max"], 1.0)
+            self.assertIn("1.1 m", ready["checks"]["profile"]["detail"])
             self.assertEqual(self.session.replay_input["parameters"], accepted)
             self.assertEqual(confirm.await_count, 2)
         finally:
             self.replay.stop("Fine test")
             await self.session.task
+
+    def test_replay_parameter_overrides_cannot_weaken_board_limits(self):
+        profile = json.loads(self.replay.profile_path.read_text(encoding="utf-8"))
+        limits = {"pwm_min_pct": 39, "pwm_max_pct": 71, "accel_pct_per_s": 21, "clearance_m": 0.99,
+                  "fix_max_age_s": 1.51, "rtcm_max_age_s": 4.01, "compass_max_age_s": 0.51}
+        for key, outside in limits.items():
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                replay_parameters(profile, {key: outside})
+        capability = parameter_capability(self.replay.profile_path)
+        self.assertEqual(set(capability["additional_fields"]), set(limits))
+        self.assertTrue(set(capability["fields"]).isdisjoint(limits))
+
+    async def test_trial_compass_age_limit_blocks_an_otherwise_valid_pose(self):
+        gps, _, rtcm, now = self.snapshot()
+        self.replay.use_compass = True
+        self.replay.snapshot = lambda: (
+            gps, {"source": "WT9011DCL", "heading_deg": 90, "last_update": now - 0.3}, rtcm, now,
+        )
+        selection = self.replay.store_hub_selection(self.session.replay_input["mission"],
+                                                    self.session.replay_input["geofence"])
+        data = {"hub_selection": selection, "parameters": {"compass_max_age_s": 0.25}}
+        with patch.object(self.replay, "confirm_resume_stationary", return_value=gps):
+            with self.assertRaisesRegex(RouteStop, "Bussola WT9011DCL assente"):
+                await self.replay.prepare(self.session, data, join_nearby=True, stationary_compass=True)
+        self.assertEqual(self.session.checks["orientation"]["max"], 0.25)
+        self.assertIsNone(self.replay.owner)
 
     async def test_stationary_compass_requires_a_fresh_calibrated_heading(self):
         gps, _, _, _ = self.snapshot()

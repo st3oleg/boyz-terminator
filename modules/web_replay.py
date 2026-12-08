@@ -42,13 +42,15 @@ def check(checks, name, success):
         yield
     except (RouteStop, AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as exc:
         checks[name] = {"ok": False, "detail": str(exc)}
+        if isinstance(exc, RouteStop) and exc.checks:
+            checks.update(exc.checks)
         raise
     checks[name] = {"ok": True, "detail": success}
 
 
-def snapshot_checks(gps, rtcm, now):
+def snapshot_checks(gps, rtcm, now, **sensor_limits):
     checks = sensor_checks(gps.get("rtk_status"), sample_age(now, gps.get("last_update")),
-                           rtcm.get("connected"), rtcm.get("age_seconds"), None)
+                           rtcm.get("connected"), rtcm.get("age_seconds"), None, **sensor_limits)
     checks.pop("imu")
     return checks
 
@@ -85,10 +87,10 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
         profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
         if not isinstance(profile, dict):
             raise ValueError("Profilo di guida non valido")
-        clearance = _finite(profile.get("clearance_m"), "margine di arresto")
-        if clearance < 0.75:
+        if _finite(profile.get("clearance_m"), "margine di arresto") < 0.75:
             raise ValueError("Margine di arresto inferiore al minimo del geofence")
         parameters = replay_parameters(profile, data.get("parameters", {}))
+        clearance = parameters["clearance_m"]
     with check(checks, "mission", "Geometria compatibile con il margine del profilo"):
         route = build_route(data, local_fence, clearance, None if hub_selection else selected_fence,
                             lookahead=parameters["lookahead_m"])
@@ -111,7 +113,10 @@ def build_route(data, local_fence, clearance, selected_fence, *, lookahead=WEB_L
 def parameter_capability(profile_path):
     profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
     motor = profile["motor_calibration"]
-    return {"fields": replay_parameter_spec(profile), "limits": {
+    # Older HP pages render only the inputs they know and iterate over every legacy field.
+    fields = replay_parameter_spec(profile, extended=False)
+    additional = {key: value for key, value in replay_parameter_spec(profile).items() if key not in fields}
+    return {"fields": fields, "additional_fields": additional, "limits": {
         "pwm_min": motor.get("min_pct", 0), "pwm_max": motor.get("max_pct", 40),
         "ramp_pct_per_s": motor.get("ramp_pct_per_s", 20), "clearance_m": profile["clearance_m"],
     }}
@@ -406,7 +411,7 @@ class WebReplay:
         checks["alignment"] = {"ok": None, "detail": "Da verificare dopo la conferma della posa"}
         left, right, available = self.motion_state()
         gps, imu, rtcm, now = self.snapshot()
-        sensors = snapshot_checks(gps, rtcm, now)
+        sensors = snapshot_checks(gps, rtcm, now, **follower.sensor_limits)
         checks.update(sensors)
         missing = [check["detail"] for check in sensors.values() if not check["ok"]]
         if missing:
@@ -437,14 +442,9 @@ class WebReplay:
             raise RouteStop(". ".join(errors) + ". Valida di nuovo la posa.")
         if self.use_compass:
             with check(checks, "orientation", "Bussola WT9011DCL verificata"):
-                if compass_heading(imu, now) is None:
-                    raise RouteStop("Bussola WT9011DCL assente, scaduta o da calibrare")
+                follower._compass_yaw(imu, now)
         with check(checks, "alignment", "Raccordo o ingresso in traccia verificato"):
-            try:
-                guidance = follower.align(gps, imu, rtcm, now)
-            except RouteStop as exc:
-                checks.update(exc.checks or {})
-                raise
+            guidance = follower.align(gps, imu, rtcm, now)
         return guidance, gps, CALIBRATION_SECONDS - age
 
     async def confirm_stopped_pose(self, heading, moving, socket):
