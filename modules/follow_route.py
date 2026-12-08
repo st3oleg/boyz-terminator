@@ -160,13 +160,16 @@ def straight_approach(start, goal, departure_deg, arrival_deg, clearance, margin
 
 def resume_entry(ordered, progress, pose, heading, clearance, margin, *, recovery=False):
     """Find a short, aligned connection on the branch after the saved progress."""
-    finish = ordered.distances[-1]
-    if not 0 <= progress < finish - RESUME_JOIN_RADIUS_M:
+    limit = ordered.length - RESUME_JOIN_RADIUS_M
+    if progress < 0 or (not ordered.cyclic and progress >= limit):
         raise RouteStop("Nessun tratto utile dopo il punto di arresto")
-    stop = min(progress + RESUME_MAX_ADVANCE_M, finish - RESUME_JOIN_RADIUS_M)
+    stop = progress + RESUME_MAX_ADVANCE_M
+    if not ordered.cyclic:
+        stop = min(stop, limit)
     offsets = {0.0, stop - progress}
-    offsets.update(ordered.distances[i] - progress for i in range(len(ordered.distances))
-                   if progress <= ordered.distances[i] <= stop)
+    for lap in ordered.lap_offsets(progress, stop):
+        offsets.update(vertex + lap - progress for vertex in ordered.distances
+                       if progress <= vertex + lap <= stop)
     offsets.update(i / 10 for i in range(1, math.floor(10 * (stop - progress)) + 1))
     ordered.progress = progress
     candidates = []
@@ -191,6 +194,7 @@ def resume_entry(ordered, progress, pose, heading, clearance, margin, *, recover
 
 
 def route_tangent(ordered, progress):
+    progress = ordered.distance_in_lap(progress)
     index = min(len(ordered.path) - 2, bisect_right(ordered.distances, progress) - 1)
     start, end = ordered.path[index:index + 2]
     return math.atan2(end[1] - start[1], end[0] - start[0])
@@ -212,8 +216,8 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_pro
         distance, _, along = min(candidates)
         if distance > radius:
             raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
-        progress = along + NEARBY_JOIN_ADVANCE_M
-    if progress > ordered.distances[-1] - RESUME_JOIN_RADIUS_M:
+        progress = ordered.distance_in_lap(along + NEARBY_JOIN_ADVANCE_M)
+    if not ordered.cyclic and progress > ordered.length - RESUME_JOIN_RADIUS_M:
         raise RouteStop("Traccia troppo corta dopo la proiezione per un aggancio a 2 m")
     goal = ordered.point_at(progress)
     distance = math.dist(pose, goal)
@@ -269,6 +273,7 @@ class RoverFollower:
         self.approach_goal = (RESUME_JOIN_RADIUS_M if join_nearby or resume_from_m is not None
                               else self.entry_radius)
         self.loop = allow_loop and math.dist(route.path[0], route.path[-1]) < 2.0
+        self.repeat_loop = self.loop and route.path[0] == route.path[-1]
         self.ordered = None
         self.adaptive = adaptive
         self.confirm_faults = confirm_faults
@@ -364,7 +369,8 @@ class RoverFollower:
     def align(self, gps, imu, rtcm, now):
         """Anchor live IMU yaw to the departure direction after manual alignment."""
         self._fix_epoch(gps)
-        self.ordered = OrderedRoute(self.mission_route.path) if self.loop or self.adaptive or self.resume_from_m is not None else None
+        if self.loop or self.adaptive or self.resume_from_m is not None:
+            self.ordered = OrderedRoute(self.mission_route.path, cyclic=self.repeat_loop)
         start = self.route.path[0]
         pose = self._position(gps)
         distance = math.dist(pose, start)
@@ -687,7 +693,7 @@ class RoverFollower:
             and max(ground_speed, fix_speed) <= TRACTION_BOOST_STILL_MPS
             and math.dist(pose, self.progress_pose) < TRACTION_BOOST_STILL_M
             and abs(bearing_error) <= STRAIGHT_ALIGNMENT_DEG
-            and result["goal_distance_m"] >= TRACTION_BOOST_RESERVE_M
+            and ((self.repeat_loop and not self.approaching) or result["goal_distance_m"] >= TRACTION_BOOST_RESERVE_M)
             and self.route.boundary_clearance(pose) >= self.clearance + TRACTION_BOOST_RESERVE_M
         )
         if self.traction_boost_started is not None and not traction_boost and (
@@ -715,7 +721,8 @@ class RoverFollower:
         recorded_speed = (self.route.recorded_speed_near(self.ordered)
                           if self.adaptive and not self.approaching else None)
         speed = (self.cruise if recorded_speed is None else recorded_speed)
-        speed *= 1.0 if self.approaching else min(1.0, remaining / 1.5)
+        if not self.approaching and not self.repeat_loop:
+            speed *= min(1.0, remaining / 1.5)
         curvature = result["curvature_1pm"]
         if self.adaptive and not self.approaching:
             maximum = math.nextafter(2.0 / self.motors.track_width_m, 0.0)
@@ -928,7 +935,7 @@ async def supervise(follower, driver, snapshot, read_operator, *, log, ready=Non
                 if tick - last_hold > HOLD_TIMEOUT_S:
                     raise RouteStop("Comando di presenza scaduto durante il calcolo del raccordo")
                 last_step = tick - PERIOD_S
-                deadline = tick + follower.run_seconds
+                deadline = math.inf if follower.repeat_loop else tick + follower.run_seconds
 
             if last_step is not None:
                 if tick - last_hold > HOLD_TIMEOUT_S:

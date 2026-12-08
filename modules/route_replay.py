@@ -79,49 +79,68 @@ def _inside(point, polygon):
 
 
 class OrderedRoute:
-    """Track local progress when the finish overlaps the beginning of a route."""
+    """Track progress on the active branch, including across a closed route's seam."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, cyclic=False):
         self.path = path
+        self.cyclic = cyclic
         self.distances = [0.0]
         for start, end in zip(path, path[1:]):
             self.distances.append(self.distances[-1] + math.dist(start, end))
         self.progress = 0.0
         self.previous_pose = None
 
+    @property
+    def length(self):
+        return self.distances[-1]
+
+    def distance_in_lap(self, distance):
+        return distance % self.length if self.cyclic else distance
+
+    def remaining(self, progress):
+        return self.length - self.distance_in_lap(progress)
+
+    def lap_offsets(self, lower, upper):
+        if not self.cyclic:
+            return (0.0,)
+        return (lap * self.length for lap in range(int(lower // self.length), int(upper // self.length) + 1))
+
     def target(self, pose, lookahead, *, initial_window_m=0):
         advance = (initial_window_m if self.previous_pose is None
                    else 1.3 * math.dist(pose, self.previous_pose))
         # An unchanged FIX never advances the window to a different branch.
         # A curved segment can be longer than the measured chord.
-        upper = min(self.distances[-1], self.progress + advance)
+        upper = self.progress + advance
+        if not self.cyclic:
+            upper = min(self.length, upper)
         lower = max(0.0, self.progress - 0.25)
         best_distance = math.inf
         best_progress = self.progress
-        for index, (start, end) in enumerate(zip(self.path, self.path[1:])):
-            along, until = self.distances[index:index + 2]
-            if until < lower:
-                continue
-            if along > upper:
-                break
-            dx, dy = end[0] - start[0], end[1] - start[1]
-            length = until - along
-            projection = along + ((pose[0] - start[0]) * dx + (pose[1] - start[1]) * dy) / length
-            projection = max(lower, along, min(upper, until, projection))
-            fraction = (projection - along) / length
-            distance = math.dist(pose, (start[0] + dx * fraction, start[1] + dy * fraction))
-            if distance < best_distance:
-                best_distance, best_progress = distance, projection
+        for offset in self.lap_offsets(lower, upper):
+            first = max(0, bisect_left(self.distances, lower - offset) - 1)
+            last = min(len(self.path) - 1, bisect_right(self.distances, upper - offset))
+            for index in range(first, last):
+                start, end = self.path[index:index + 2]
+                along, until = self.distances[index:index + 2]
+                length = until - along
+                along, until = along + offset, until + offset
+                dx, dy = end[0] - start[0], end[1] - start[1]
+                projection = along + ((pose[0] - start[0]) * dx + (pose[1] - start[1]) * dy) / length
+                projection = max(lower, along, min(upper, until, projection))
+                fraction = (projection - along) / length
+                distance = math.dist(pose, (start[0] + dx * fraction, start[1] + dy * fraction))
+                if distance < best_distance:
+                    best_distance, best_progress = distance, projection
 
         self.previous_pose = pose
         self.progress = max(self.progress, best_progress)
-        return self.point_ahead(lookahead), best_distance, self.distances[-1] - self.progress
+        return self.point_ahead(lookahead), best_distance, self.remaining(self.progress)
 
     def point_ahead(self, distance):
         return self.point_at(self.progress + distance)
 
     def point_at(self, distance):
-        distance = max(0.0, min(self.distances[-1], distance))
+        distance = max(0.0, min(self.length, self.distance_in_lap(distance)))
         index = max(0, bisect_left(self.distances, distance) - 1)
         along, until = self.distances[index:index + 2]
         fraction = (distance - along) / (until - along)
@@ -209,6 +228,8 @@ class RouteReplay:
                 if gap > 5.0:
                     raise ValueError(f"Salto di {gap:.1f} m fra i punti {index} e {index + 1}")
                 if gap < 0.01:
+                    if index == len(points) - 1 and xy == self.path[0] and len(self.path) >= 3:
+                        self.path[-1] = xy
                     if output is not None and self.recorded_outputs[-1] is None:
                         self.recorded_outputs[-1] = output
                     if recorded is not None:
@@ -259,12 +280,13 @@ class RouteReplay:
 
     def recorded_pwm_near(self, ordered):
         # Obtain the first valid forward command at or just beyond the current route position.
-        index = bisect_left(ordered.distances, ordered.progress)
-        for i in range(index, len(ordered.distances)):
-            if ordered.distances[i] - ordered.progress > 2.2:
-                break
-            if self.recorded_outputs[i] is not None:
-                return self.recorded_outputs[i]
+        progress = ordered.progress
+        for offset in ordered.lap_offsets(progress, progress + 2.2):
+            first = bisect_left(ordered.distances, progress - offset)
+            last = bisect_right(ordered.distances, progress + 2.2 - offset)
+            for output in self.recorded_outputs[first:last]:
+                if output is not None:
+                    return output
         return None
 
     @staticmethod
@@ -282,7 +304,8 @@ class RouteReplay:
         return rmc_speed
 
     def recorded_speed_near(self, ordered):
-        index = min(len(self.recorded_speeds) - 1, bisect_right(ordered.distances, ordered.progress) - 1)
+        progress = ordered.distance_in_lap(ordered.progress)
+        index = min(len(self.recorded_speeds) - 1, bisect_right(ordered.distances, progress) - 1)
         return self.recorded_speeds[index]
 
     @staticmethod
@@ -406,6 +429,8 @@ class RouteReplay:
                 pose, self.controller.lookahead_m, initial_window_m=initial_window_m,
             )
             result["remaining_route_m"] = round(remaining, 3)
+            if ordered.cyclic:
+                result["repeat_loop"] = True
         start = self.path[0]
         if (entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m
                 and (ordered is None or ordered.progress == 0)):
@@ -422,7 +447,9 @@ class RouteReplay:
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)
-        if goal <= goal_radius_m and (remaining is None or remaining <= goal_radius_m):
+        if (ordered is None or not ordered.cyclic) and goal <= goal_radius_m and (
+            remaining is None or remaining <= goal_radius_m
+        ):
             result["reason"] = "Meta raggiunta"
             return result
         try:

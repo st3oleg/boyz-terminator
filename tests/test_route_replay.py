@@ -307,6 +307,20 @@ class RouteReplayTests(unittest.TestCase):
                 with self.assertRaisesRegex(RouteStop, "geofence"):
                     nearby_entry(ordered, pose, 0, lambda p: 1 if 0.3 < abs(p[1]) < 0.8 else 10, 2, 20)
 
+    def test_closed_route_wraps_join_and_resume_across_the_seam(self):
+        points = [(0, 0), (6, 0), (6, 6), (-6, 6), (-6, 0), (0, 0)]
+        ordered = OrderedRoute(points, cyclic=True)
+        progress, (_, connector) = nearby_entry(ordered, (-0.8, 0.2), 0, lambda _: 10, 1, 5)
+        self.assertAlmostEqual(progress, 1.2)
+        self.assertAlmostEqual(connector[-1][0], 1.2)
+        self.assertEqual(connector[-1][1], 0)
+
+        checkpoint = 2 * ordered.length - 0.8
+        progress, _, connector = resume_entry(ordered, checkpoint, (-0.8, 0), 0, lambda _: 10, 1)
+        self.assertGreater(progress, 2 * ordered.length)
+        self.assertGreater(connector[-1][0], 0)
+        with self.assertRaisesRegex(RouteStop, "Traccia troppo corta"):
+            nearby_entry(OrderedRoute(points), (-0.8, 0.2), 0, lambda _: 10, 1, 5)
 
 class ActuationTests(unittest.TestCase):
     def setUp(self):
@@ -750,7 +764,7 @@ class ActuationTests(unittest.TestCase):
         with self.assertRaisesRegex(RouteStop, "Nessun raccordo di ripresa valido"):
             resume_entry(ordered, 2, (2, 0), 0, lambda point: 1 if 2.2 < point[0] < 2.6 else 10, 2)
 
-    def test_loop_progress_keeps_the_finish_inactive_until_return(self):
+    def test_closed_loop_keeps_driving_across_successive_laps(self):
         radius = 3
         samples = 480
 
@@ -794,16 +808,16 @@ class ActuationTests(unittest.TestCase):
         self.assertEqual(follower.entry_radius, 5)
         self.assertGreater(initial["remaining_route_m"], 18)
         self.assertEqual(initial["goal_distance_m"], 0)
-        for index in range(samples + 1):
-            try:
-                command, _ = follower.step(*snapshot(index), index * 0.2, 0.2)
-            except RouteStop as exc:
-                self.assertEqual(str(exc), "Meta raggiunta")
-                self.assertGreater(index, samples * 0.95)
-                break
+        self.assertTrue(initial["repeat_loop"])
+        commands = []
+        for index in range(2 * samples + 20):
+            command, plan = follower.step(*snapshot(index), index * 0.2, 0.2)
+            commands.append(command)
+            self.assertTrue(plan["repeat_loop"])
             self.assertTrue(all(value >= 0 for value in command))
-        else:
-            self.fail("Il giro deve terminare al ritorno verso la meta")
+        for crossing in (samples, 2 * samples):
+            self.assertTrue(all(min(command) > 0 for command in commands[crossing-1:crossing+2]))
+        self.assertGreater(follower.ordered.progress, 2 * route.length_m)
 
     def test_loss_of_fix_or_operator_hold_stops_motion(self):
         self.drive("RTK FIX assente", fault="fix")

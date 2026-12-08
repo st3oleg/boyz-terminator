@@ -108,7 +108,7 @@ def build_route(data, local_fence, clearance, selected_fence):
 
 def guidance_view_frame(ordered, progress, pose, heading, connector, plan):
     start = max(0.0, progress - 6.0)
-    finish = min(ordered.distances[-1], progress + 12.0)
+    finish = progress + 12.0 if ordered.cyclic else min(ordered.length, progress + 12.0)
     count = max(1, math.ceil((finish - start) / 0.20))
 
     def pair(point):
@@ -125,7 +125,8 @@ def guidance_view_frame(ordered, progress, pose, heading, connector, plan):
         "curvature": plan.get("command_curvature_1pm"),
         "phase": plan["phase"],
         "lookahead_m": plan.get("lookahead_m"),
-        "remaining_m": round(ordered.distances[-1] - progress, 2),
+        "remaining_m": round(ordered.remaining(progress), 2),
+        "repeat_loop": ordered.cyclic,
     }
 
 
@@ -582,6 +583,7 @@ class WebReplay:
             )]
         validation = {"points_count": len(follower.mission_route.path),
                       "length_m": round(follower.mission_route.length_m, 2), "loop": follower.loop,
+                      "repeat_loop": follower.repeat_loop,
                       "entry_radius_m": follower.approach_goal,
                       "join_progress_m": follower.join_progress_m,
                       "approach": approach, "guidance": guidance, "resumed": resume,
@@ -636,7 +638,7 @@ class WebReplay:
                             raise RouteStop(session.stop_reason or PRESENCE_EXPIRED)
                         tick = time.monotonic()
                         last_step = tick - PERIOD_S
-                        deadline = tick + follower.run_seconds
+                        deadline = math.inf if follower.repeat_loop else tick + follower.run_seconds
                         reason = "Tempo massimo della prova raggiunto"
                     snapshot = self.snapshot()
                     last_snapshot = snapshot

@@ -59,6 +59,7 @@ class FakeSocket:
 class FakeFollower:
     route = mission_route = None
     approaching = False
+    repeat_loop = False
     run_seconds = 30
 
     def __init__(self):
@@ -555,6 +556,40 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 1)
         self.assertEqual(self.commands.get_nowait(), (0, 0))
         self.assertIsNone(self.replay.owner)
+
+
+class ContinuousReplayTest(unittest.IsolatedAsyncioTestCase):
+    async def test_closed_replay_runs_past_single_run_deadline_and_obeys_stop(self):
+        socket = FakeSocket()
+        session = ReplaySession(socket)
+        follower = FakeFollower()
+        follower.repeat_loop = True
+        commands = asyncio.Queue()
+
+        def snapshot():
+            now = time.time()
+            return ({"rtk_status": "FIX", "last_update": now}, {"last_update": now},
+                    {"connected": True, "age_seconds": 0.1}, now)
+
+        replay = WebReplay(snapshot, lambda: (0, 0, True),
+                           lambda *output: commands.put_nowait(output),
+                           lambda: commands.put_nowait((0, 0)),
+                           profile_path=ROOT / "profilo_guida.json",
+                           fence_path=ROOT / "Geofencing" / GEOFENCE)
+        replay.owner = session
+        task = asyncio.create_task(replay.run(session, follower, 0.01))
+        try:
+            await socket.until("ready")
+            pulse = await socket.until("presence")
+            session.accept_hold(pulse["challenge"], time.monotonic())
+            await socket.until("running")
+            self.assertEqual(await asyncio.wait_for(commands.get(), 1), (10, 10))
+            self.assertEqual(await asyncio.wait_for(commands.get(), 1), (10, 10))
+        finally:
+            replay.stop("Arresto operatore")
+            await asyncio.wait_for(task, 2)
+        self.assertEqual(commands.get_nowait(), (0, 0))
+        self.assertIsNone(replay.owner)
 
 
 class ManualReplayTest(unittest.IsolatedAsyncioTestCase):
