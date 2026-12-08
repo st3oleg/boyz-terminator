@@ -398,12 +398,13 @@ class ActuationTests(unittest.TestCase):
 
     def test_pivot_stop_reports_only_the_exceeded_limit(self):
         follower = RoverFollower(self.route, self.profile, adaptive=True)
+        exceeded_drift = follower.parameters["pivot_drift_m"] + 0.18
         follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, (0, 0), 0, 0, 0.2)
         with self.assertRaisesRegex(RouteStop, "Rotazione oltre i limiti") as stopped:
-            follower._pivot_step({}, 90, (0.53, 0), 0, 3, 0.2)
+            follower._pivot_step({}, 90, (exceeded_drift, 0), 0, 3, 0.2)
         self.assertEqual(set(stopped.exception.checks), {"pivot_drift_m"})
         drift = stopped.exception.checks["pivot_drift_m"]
-        self.assertEqual(drift["actual"], 0.53)
+        self.assertEqual(drift["actual"], exceeded_drift)
         self.assertEqual(drift["max"], follower.parameters["pivot_drift_m"])
 
     def test_failed_rotation_rejoins_forward_after_two_seconds_with_fresh_fix(self):
@@ -427,14 +428,16 @@ class ActuationTests(unittest.TestCase):
                 follower.align(*snapshot(0))
                 follower.ordered.progress = 0.6
                 pose = follower._position(gps)
-                follower.pivot_start = ((pose[0], pose[1] - 0.4), -1, True)
+                drift_limit = follower.parameters["pivot_drift_m"]
+                exceeded_drift = drift_limit + 0.05
+                follower.pivot_start = ((pose[0], pose[1] - exceeded_drift), -1, True)
                 follower.pivot_yaw = (0, -1)
                 follower.pivot_target = (pose[0], pose[1] + 1)
                 follower.previous = (-40, 40)
                 command, plan = follower.step(*snapshot(0), 0, 0.2)
                 self.assertEqual(command, (0, 0))
                 self.assertEqual(plan["recovery"], "forward_rejoin_wait")
-                self.assertIn("0.40/0.35 m", plan["alert"])
+                self.assertIn(f"{exceeded_drift:.2f}/{drift_limit:.2f} m", plan["alert"])
                 command, plan = follower.step(*snapshot(1.8), 1.8, 0.2)
                 self.assertEqual(command, (0, 0))
                 self.assertEqual(plan["recovery"], "forward_rejoin_wait")
