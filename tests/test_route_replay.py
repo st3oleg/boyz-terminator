@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from modules.follow_route import RoverFollower, RouteStop, approach_path, nearby_entry, resume_entry, supervise
+from modules.follow_route import RoverFollower, RouteStop, can_follow_after_join, nearby_entry, resume_entry, supervise
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, list_mission_history, load_mission
 
@@ -262,8 +262,9 @@ class RouteReplayTests(unittest.TestCase):
     def test_nearby_entry_selects_a_forward_connector_and_preserves_a_confirmed_target(self):
         ordered = OrderedRoute([(0, 0), (12, 0), (24, 0)])
         progress, connector = nearby_entry(ordered, (12, 1), 0, lambda _: 10, 2, 5)
-        self.assertAlmostEqual(progress, 14)
-        self.assertEqual(connector[1][-1], (14, 0))
+        self.assertGreater(progress, 12)
+        self.assertLessEqual(progress, 20)
+        self.assertEqual(connector[1][-1], (progress, 0))
         same, _ = nearby_entry(ordered, (11.8, 0.9), 0, lambda _: 10, 2, 5, fixed_progress=progress)
         self.assertEqual(same, progress)
         with self.assertRaisesRegex(RouteStop, "geofence"):
@@ -277,50 +278,56 @@ class RouteReplayTests(unittest.TestCase):
             nearby_entry(ordered, (0, 12), -45, lambda p: 1 if 5 < p[1] < 7 else 10, 2, 20)
 
 
-    def test_perpendicular_projection_creates_a_tangent_connector_in_both_directions(self):
-        for points, destination in (([(0, 0), (20, 0)], (12, 0)), ([(20, 0), (0, 0)], (8, 0))):
+    def test_perpendicular_projection_finds_a_forward_connector_in_both_directions(self):
+        for points, direction in (([(0, 0), (20, 0)], 1), ([(20, 0), (0, 0)], -1)):
             ordered = OrderedRoute(points)
             progress, (length, connector) = nearby_entry(ordered, (10, 4), -90, lambda _: 10, 2, 20)
-            self.assertEqual(progress, 12)
-            self.assertEqual(connector[-1], destination)
-            self.assertGreater(length, math.dist((10, 4), destination))
+            self.assertGreater(progress, 10)
+            self.assertGreater(direction * (connector[-1][0] - 10), 0)
+            self.assertGreater(length, math.dist((10, 4), connector[-1]))
             before, end = connector[-2:]
-            self.assertLess(abs(end[1] - before[1]), 0.1 * abs(end[0] - before[0]))
-        with self.assertRaisesRegex(RouteStop, "Traccia troppo corta"):
-            nearby_entry(OrderedRoute([(0, 0), (2, 0)]), (0, 4), -90, lambda _: 10, 2, 20)
+            heading = math.atan2(end[1] - before[1], end[0] - before[0])
+            self.assertTrue(can_follow_after_join(ordered, progress, end, heading, 3))
 
-    def test_parallel_pose_can_enter_at_fixed_point_with_small_heading_error(self):
+    def test_parallel_pose_can_continue_without_a_fixed_arrival_angle(self):
         ordered = OrderedRoute([(0, 0), (20, 0)])
         for side in (-1, 1):
             with self.subTest(side=side):
                 pose = (10, side * 1.3)
-                goal = (12, 0)
-                with self.assertRaisesRegex(RouteStop, "geofence e curvatura"):
-                    approach_path(pose, 0, goal, 0, lambda _: 10, 2, max_curvature=1, min_handle_m=0.1)
                 progress, (_, path) = nearby_entry(ordered, pose, 0, lambda _: 10, 2, 20)
-                self.assertEqual(progress, 12)
-                self.assertEqual(path[-1], goal)
                 a, b = path[-2:]
-                heading = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
-                self.assertGreater(-side * heading, 0)
-                self.assertLessEqual(abs(heading), 20)
+                self.assertEqual(b, (progress, 0))
+                heading = math.atan2(b[1] - a[1], b[0] - a[0])
+                self.assertGreater(-side * math.degrees(heading), 20)
+                self.assertTrue(can_follow_after_join(ordered, progress, b, heading, 3))
                 with self.assertRaisesRegex(RouteStop, "geofence"):
                     nearby_entry(ordered, pose, 0, lambda p: 1 if 0.3 < abs(p[1]) < 0.8 else 10, 2, 20)
+
+    def test_short_join_tries_a_later_entry_and_limits_actual_connector_length(self):
+        ordered = OrderedRoute([(0, 0), (20, 0)])
+        with self.assertRaisesRegex(RouteStop, "geofence"):
+            nearby_entry(ordered, (10, 2.4), 0, lambda _: 10, 1, 20, fixed_progress=12)
+        progress, (length, _) = nearby_entry(ordered, (10, 2.4), 0, lambda _: 10, 1, 20)
+        self.assertGreater(progress, 12)
+        self.assertLess(length, 4)
+        with self.assertRaisesRegex(RouteStop, "entro 10 m"):
+            nearby_entry(ordered, (10, 11), -90, lambda _: 20, 1, 20)
 
     def test_closed_route_wraps_join_and_resume_across_the_seam(self):
         points = [(0, 0), (6, 0), (6, 6), (-6, 6), (-6, 0), (0, 0)]
         ordered = OrderedRoute(points, cyclic=True)
-        progress, (_, connector) = nearby_entry(ordered, (-0.8, 0.2), 0, lambda _: 10, 1, 5)
-        self.assertAlmostEqual(progress, 1.2)
-        self.assertAlmostEqual(connector[-1][0], 1.2)
+        progress, (_, connector) = nearby_entry(ordered, (-0.8, 0.6), 0, lambda _: 10, 1, 5)
+        self.assertLess(progress, 2)
+        self.assertGreater(progress, 0)
+        self.assertAlmostEqual(connector[-1][0], progress)
         self.assertEqual(connector[-1][1], 0)
 
         checkpoint = 2 * ordered.length - 0.8
         progress, _, connector = resume_entry(ordered, checkpoint, (-0.8, 0), 0, lambda _: 10, 1)
         self.assertGreater(progress, 2 * ordered.length)
         self.assertGreater(connector[-1][0], 0)
-        with self.assertRaisesRegex(RouteStop, "Traccia troppo corta"):
-            nearby_entry(OrderedRoute(points), (-0.8, 0.2), 0, lambda _: 10, 1, 5)
+        with self.assertRaisesRegex(RouteStop, "fine della traccia"):
+            nearby_entry(OrderedRoute(points), (-0.3, 0.6), 0, lambda _: 10, 1, 5)
 
 class ActuationTests(unittest.TestCase):
     def setUp(self):

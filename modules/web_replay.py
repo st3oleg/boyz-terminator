@@ -574,7 +574,9 @@ class WebReplay:
         if self.owns_motors or generation != self.stop_generation:
             raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
         run_seconds = follower.run_seconds
-        guidance, gps, remaining = self.align(follower, session.checks)
+        guidance, gps, remaining = await asyncio.to_thread(self.align, follower, session.checks)
+        if self.owns_motors or generation != self.stop_generation:
+            raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
         approach = None
         if follower.approaching:
             route = follower.mission_route
@@ -632,7 +634,12 @@ class WebReplay:
                         follower.route = follower.mission_route
                         follower.approaching = False
                         follower.run_seconds = run_seconds
-                        self.align(follower, session.checks)
+                        await asyncio.to_thread(self.align, follower, session.checks)
+                        if session.stop_reason or time.monotonic() - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
+                            raise RouteStop(session.stop_reason or PRESENCE_EXPIRED)
+                        left, right, available = self.motion_state()
+                        if left or right or not available:
+                            raise RouteStop("Trazione cambiata durante il calcolo del raccordo. Valida di nuovo")
                         await session.status("running", "Riproduzione in corso")
                         if session.stop_reason or time.monotonic() - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                             raise RouteStop(session.stop_reason or PRESENCE_EXPIRED)
