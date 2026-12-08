@@ -118,7 +118,7 @@ def guidance_view_frame(ordered, progress, pose, heading, connector, plan):
     target = plan.get("target")
     return {
         "track": track,
-        "connector": [pair(connector[0]), pair(connector[-1])] if connector else [],
+        "connector": [pair(point) for point in connector] if connector else [],
         "pose": pair(pose),
         "heading_deg": round(heading, 2),
         "target": [target["x_east_m"], target["y_north_m"]] if target else None,
@@ -577,8 +577,9 @@ class WebReplay:
         approach = None
         if follower.approaching:
             route = follower.mission_route
-            target = follower.route.path[-1]
-            approach = [[gps["lat"], gps["lon"]], list(route.latlon_at(target))]
+            approach = [[gps["lat"], gps["lon"]], *(
+                list(route.latlon_at(point)) for point in follower.route.path[1:]
+            )]
         validation = {"points_count": len(follower.mission_route.path),
                       "length_m": round(follower.mission_route.length_m, 2), "loop": follower.loop,
                       "entry_radius_m": follower.approach_goal,

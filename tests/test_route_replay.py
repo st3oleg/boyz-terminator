@@ -262,12 +262,10 @@ class RouteReplayTests(unittest.TestCase):
     def test_nearby_entry_selects_a_forward_connector_and_preserves_a_confirmed_target(self):
         ordered = OrderedRoute([(0, 0), (12, 0), (24, 0)])
         progress, connector = nearby_entry(ordered, (12, 1), 0, lambda _: 10, 2, 5)
-        self.assertAlmostEqual(progress, 13)
-        self.assertEqual(connector[1][-1], (13, 0))
-        same, _ = nearby_entry(ordered, (11.8, 1), 0, lambda _: 10, 2, 5, fixed_progress=progress)
+        self.assertAlmostEqual(progress, 14)
+        self.assertEqual(connector[1][-1], (14, 0))
+        same, _ = nearby_entry(ordered, (11.8, 0.9), 0, lambda _: 10, 2, 5, fixed_progress=progress)
         self.assertEqual(same, progress)
-        with self.assertRaisesRegex(RouteStop, "direzione"):
-            nearby_entry(ordered, (12.2, 1), 0, lambda _: 10, 2, 5, fixed_progress=progress)
         with self.assertRaisesRegex(RouteStop, "geofence"):
             nearby_entry(ordered, (12, 1), 0, lambda p: 1 if 0.4 < p[1] < 0.6 else 10, 2, 5)
 
@@ -279,13 +277,17 @@ class RouteReplayTests(unittest.TestCase):
             nearby_entry(ordered, (0, 12), -45, lambda p: 1 if 5 < p[1] < 7 else 10, 2, 20)
 
 
-    def test_perpendicular_connector_requires_room_for_the_one_wheel_turn(self):
-        ordered = OrderedRoute([(0, 0), (2, 0)])
-        with self.assertRaisesRegex(RouteStop, "geofence"):
-            nearby_entry(ordered, (0, 4), -90, lambda _: 2.8, 2, 20, join_turn_drift=1.03)
-        progress, connector = nearby_entry(ordered, (0, 4), -90, lambda _: 10, 2, 20, join_turn_drift=1.03)
-        self.assertEqual(progress, 0)
-        self.assertEqual(connector[0], 4)
+    def test_perpendicular_projection_creates_a_tangent_connector_in_both_directions(self):
+        for points, destination in (([(0, 0), (20, 0)], (12, 0)), ([(20, 0), (0, 0)], (8, 0))):
+            ordered = OrderedRoute(points)
+            progress, (length, connector) = nearby_entry(ordered, (10, 4), -90, lambda _: 10, 2, 20)
+            self.assertEqual(progress, 12)
+            self.assertEqual(connector[-1], destination)
+            self.assertGreater(length, math.dist((10, 4), destination))
+            before, end = connector[-2:]
+            self.assertLess(abs(end[1] - before[1]), 0.1 * abs(end[0] - before[0]))
+        with self.assertRaisesRegex(RouteStop, "Traccia troppo corta"):
+            nearby_entry(OrderedRoute([(0, 0), (2, 0)]), (0, 4), -90, lambda _: 10, 2, 20)
 
 
 class ActuationTests(unittest.TestCase):

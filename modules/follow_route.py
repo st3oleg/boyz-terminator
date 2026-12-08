@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from bisect import bisect_right
 from copy import copy
 from itertools import product
 import json
@@ -15,7 +16,7 @@ import sys
 import time
 
 from modules.geofence_store import load_geofence
-from modules.pure_pursuit import latlon_to_local_xy
+from modules.pure_pursuit import PurePursuitController, latlon_to_local_xy
 from modules.route_replay import MAX_FIX_AGE_S, MotorCalibration, OrderedRoute, RouteReplay, _finite, load_mission, sample_age, sensor_checks
 
 from modules.witmotion import MAX_AGE_S as COMPASS_MAX_AGE_S, compass_heading
@@ -45,6 +46,8 @@ RESUME_MIN_DISTANCE_M = 1.0
 RESUME_MAX_ADVANCE_M = 3.2
 RESUME_JOIN_RADIUS_M = 0.5
 NEARBY_JOIN_SEARCH_RADIUS_M = 20.0
+NEARBY_JOIN_ADVANCE_M = 2.0
+NEARBY_JOIN_MAX_CURVATURE = 1.0
 JOIN_ALIGNMENT_DEG = 20
 JOIN_TURN_MAX_SECONDS = 15
 PIVOT_RECOVERY_STEP_S = 3.0
@@ -95,12 +98,15 @@ def heading_reference(mission, *, include_reverse=False):
     return offsets, last
 
 
-def approach_path(start, yaw, goal, goal_yaw, clearance, margin):
+def approach_path(start, yaw, goal, goal_yaw, clearance, margin, *, max_curvature=0.5, min_handle_m=1.25):
     """Find a bounded forward connector with the requested departure and arrival tangents."""
     distance = math.dist(start, goal)
     departure = math.cos(yaw), math.sin(yaw)
     arrival = math.cos(goal_yaw), math.sin(goal_yaw)
-    distances = [max(1.25, distance * factor) for factor in (.3, .45, .6, .8, 1, 1.15, 1.35, 1.6, 2)]
+    factors = (.3, .45, .6, .8, 1, 1.15, 1.35, 1.6, 2)
+    if min_handle_m < 1.25:
+        factors = (.1, .2, *factors)
+    distances = [max(min_handle_m, distance * factor) for factor in factors]
     best = None
     for lead, tail in product(distances, repeat=2):
         b = tuple(p + lead * h for p, h in zip(start, departure))
@@ -119,7 +125,7 @@ def approach_path(start, yaw, goal, goal_yaw, clearance, margin):
         for i, (a, b, c) in enumerate(zip(points, points[1:], points[2:])):
             cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
             chord = math.dist(a, c)
-            if chord < 0.01 or 2 * abs(cross) > 0.50 * lengths[i] * lengths[i + 1] * chord:
+            if chord < 0.01 or 2 * abs(cross) > max_curvature * lengths[i] * lengths[i + 1] * chord:
                 break
         else:
             required_clearance = margin + max(lengths) / 2
@@ -178,58 +184,48 @@ def resume_entry(ordered, progress, pose, heading, clearance, margin, *, recover
     raise RouteStop("Nessun raccordo di ripresa valido in avanti. Riposiziona il Rover")
 
 
-def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, allow_pivot=False,
-                 fixed_progress=None, join_turn_drift=None):
-    """Choose or revalidate a nearby position with a safe forward connector."""
-    offsets = {fixed_progress} if fixed_progress is not None else set()
-    if fixed_progress is None:
-        last_progress = ordered.distances[-1] - RESUME_JOIN_RADIUS_M
-        for index, (start, end) in enumerate(zip(ordered.path, ordered.path[1:])):
-            along, until = ordered.distances[index:index + 2]
-            if along > last_progress:
-                break
-            east, north = (b - a for a, b in zip(start, end))
-            projection = along + ((pose[0] - start[0]) * east + (pose[1] - start[1]) * north) / (until - along)
-            end_progress = min(until, last_progress)
-            nearest = min(end_progress, max(along, projection))
-            if math.dist(pose, ordered.point_at(nearest)) <= radius:
-                offsets.add(nearest)
-                # The closest projection may have an invalid arrival angle.
-                segments = max(1, math.ceil((end_progress - along) / 0.25))
-                offsets.update(along + (end_progress - along) * step / segments for step in range(segments + 1))
+def route_tangent(ordered, progress):
+    index = min(len(ordered.path) - 2, bisect_right(ordered.distances, progress) - 1)
+    start, end = ordered.path[index:index + 2]
+    return math.atan2(end[1] - start[1], end[0] - start[0])
 
-    candidates = []
-    for progress in offsets:
-        goal = ordered.point_at(progress)
-        distance = math.dist(pose, goal)
+
+def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_progress=None):
+    """Plan a tangent entry two metres after the closest projection on the trace."""
+    progress = fixed_progress
+    if progress is None:
+        candidates = []
+        for index, (start, end) in enumerate(zip(ordered.path, ordered.path[1:])):
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            fraction = ((pose[0] - start[0]) * dx + (pose[1] - start[1]) * dy) / (dx * dx + dy * dy)
+            fraction = max(0.0, min(1.0, fraction))
+            point = (start[0] + fraction * dx, start[1] + fraction * dy)
+            along = ordered.distances[index] + fraction * math.hypot(dx, dy)
+            error = abs(angle_delta(heading - math.degrees(math.atan2(dy, dx))))
+            candidates.append((math.dist(pose, point), error, along))
+        distance, _, along = min(candidates)
         if distance > radius:
-            continue
-        ahead = ordered.point_at(progress + RESUME_JOIN_RADIUS_M)
-        if math.dist(goal, ahead) < 0.01:
-            continue
-        arrival = math.degrees(math.atan2(ahead[1] - goal[1], ahead[0] - goal[0]))
-        error = abs(angle_delta(heading - arrival))
-        candidates.append((distance, error, progress, goal, arrival))
-    if not candidates:
-        raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
-    for distance, error, progress, goal, arrival in sorted(candidates):
-        at_join = distance <= RESUME_JOIN_RADIUS_M
-        if at_join and join_turn_drift is None and not allow_pivot and error > STRAIGHT_ALIGNMENT_DEG:
-            continue
-        try:
-            connector = None if at_join else straight_approach(
-                pose, goal, None if allow_pivot else heading, arrival if join_turn_drift is None else None,
-                clearance, margin,
-            )
-        except RouteStop:
-            continue
-        if join_turn_drift is not None:
-            incoming = heading if at_join else math.degrees(math.atan2(goal[1] - pose[1], goal[0] - pose[0]))
-            if (abs(angle_delta(arrival - incoming)) > JOIN_ALIGNMENT_DEG
-                    and clearance(goal) < margin + join_turn_drift + RESUME_JOIN_RADIUS_M):
-                continue
-        return progress, connector
-    raise RouteStop("Nessun aggancio vicino compatibile con direzione e geofence. Riallinea o avvicina il Rover")
+            raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
+        progress = along + NEARBY_JOIN_ADVANCE_M
+    if progress > ordered.distances[-1] - RESUME_JOIN_RADIUS_M:
+        raise RouteStop("Traccia troppo corta dopo la proiezione per un aggancio a 2 m")
+    goal = ordered.point_at(progress)
+    distance = math.dist(pose, goal)
+    if distance > radius:
+        raise RouteStop(f"Punto di ingresso a 2 m dalla proiezione fuori dal raggio di {radius:g} m")
+    arrival = route_tangent(ordered, progress)
+    if distance <= RESUME_JOIN_RADIUS_M:
+        if clearance(pose) >= margin and abs(angle_delta(heading - math.degrees(arrival))) <= JOIN_ALIGNMENT_DEG:
+            return progress, None
+        raise RouteStop("Rover vicino all’ingresso ma non allineato alla tangente o fuori margine")
+    length, path = approach_path(
+        pose, math.radians(heading), goal, arrival, clearance, margin,
+        max_curvature=NEARBY_JOIN_MAX_CURVATURE, min_handle_m=0.1,
+    )
+    dx, dy = goal[0] - pose[0], goal[1] - pose[1]
+    if any((b[0] - a[0]) * dx + (b[1] - a[1]) * dy < -1e-8 for a, b in zip(path, path[1:])):
+        raise RouteStop("Nessun raccordo tangente in avanti. Riallinea il Rover verso il punto di ingresso")
+    return progress, (length, path)
 
 
 class RoverFollower:
@@ -381,18 +377,15 @@ class RoverFollower:
             if self.join_nearby:
                 self.join_progress_m, connector = nearby_entry(
                     self.ordered, pose, actual_heading, self.mission_route.boundary_clearance,
-                    self.clearance, NEARBY_JOIN_SEARCH_RADIUS_M, allow_pivot=can_align_in_place,
-                    fixed_progress=self.join_progress_m,
-                    join_turn_drift=self.join_turn_drift if self.use_compass else None,
+                    self.clearance, NEARBY_JOIN_SEARCH_RADIUS_M, fixed_progress=self.join_progress_m,
                 )
                 self.ordered.progress = self.join_progress_m
                 if self.use_compass:
-                    goal = self.ordered.point_at(self.join_progress_m)
-                    ahead = self.ordered.point_at(self.join_progress_m + RESUME_JOIN_RADIUS_M)
-                    self.join_arrival_heading = math.degrees(math.atan2(ahead[1] - goal[1], ahead[0] - goal[0]))
+                    self.join_arrival_heading = math.degrees(route_tangent(self.ordered, self.join_progress_m))
                     self.run_seconds += JOIN_TURN_MAX_SECONDS
                 if connector is not None:
                     self._set_approach(*connector)
+                    self.route.controller = PurePursuitController(1.0)
             elif self.resume_from_m is not None:
                 progress, length, path = resume_entry(
                     self.ordered, self.resume_from_m, pose, departure_heading,
@@ -454,7 +447,7 @@ class RoverFollower:
         join_turn = (not self.approaching and self.join_arrival_heading is not None
                      and (self.pivot_start is not None or abs(angle_delta(
                          self.join_arrival_heading - self.gnss_heading_deg)) > JOIN_ALIGNMENT_DEG))
-        if (self.join_nearby and self.approaching) or join_turn:
+        if join_turn:
             cross_limit = None
         if join_turn:
             pose = self._position(gps)
@@ -592,7 +585,7 @@ class RoverFollower:
             if not self.approaching or str(exc) != "Meta raggiunta":
                 raise
             if self.straight:
-                a, b = self.route.path[0], self.route.path[-1]
+                a, b = self.route.path[-2:]
                 course = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
                 yaw = self.heading_deg(imu)
                 if abs(angle_delta(yaw - course)) > STRAIGHT_ALIGNMENT_DEG:
