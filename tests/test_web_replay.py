@@ -197,6 +197,10 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             await self.prepare_resume()
         self.assertTrue(self.session.checks["position"]["ok"])
         self.assertFalse(self.session.checks["orientation"]["ok"])
+        lateral = self.session.checks["resume_lateral_m"]
+        self.assertAlmostEqual(lateral["actual"], 0.4)
+        self.assertEqual(lateral["max"], 0.30)
+        self.assertNotIn("resume_forward_m", self.session.checks)
         self.assertIsNone(self.replay.owner)
 
     async def test_join_nearby_validates_the_middle_without_a_saved_checkpoint(self):
@@ -312,8 +316,14 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
 
         displaced = {**gps, "lat": gps["lat"] - math.degrees(2 / EARTH_RADIUS_M),
                      "lon": self.longitude_at(4.0), "last_update": now + 0.1}
-        with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 1 m"):
+        with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 1 m") as stopped:
             follower.step(displaced, {**imu, "last_update": now + 0.2}, rtcm, now + 0.2, 1, 0.2)
+        failure = stopped.exception.checks["approach_error_m"]
+        self.assertFalse(failure["ok"])
+        self.assertEqual(failure["max"], 1.0)
+        self.assertGreater(failure["actual"], failure["max"])
+        self.assertEqual(failure["unit"], "m")
+        self.assertNotIn("track_error_m", stopped.exception.checks)
 
     def test_tangent_join_enters_trace_from_either_side_without_a_planned_pivot(self):
         self.replay.use_compass = True
@@ -530,6 +540,10 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("presenza", status["detail"])
         self.assertEqual(status["presence"]["accepted"], 1)
         self.assertGreaterEqual(status["presence"]["last_valid_age_ms"], round(1000 * WEB_REPLAY_HOLD_TIMEOUT_S))
+        failure = status["checks"]["presence"]
+        self.assertFalse(failure["ok"])
+        self.assertEqual(failure["actual"], status["presence"]["last_valid_age_ms"])
+        self.assertEqual(failure["max"], 1000 * WEB_REPLAY_HOLD_TIMEOUT_S)
         commands = []
         while not self.commands.empty():
             commands.append(self.commands.get_nowait())

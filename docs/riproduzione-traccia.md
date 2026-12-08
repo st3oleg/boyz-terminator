@@ -140,7 +140,7 @@ Per le curve strette l’operatore ha richiesto una prova con **70% PWM all’es
 
 Ogni avvio o ripresa scrive un JSONL separato in `/home/terminator/Documents/replay-runs/` nell'installazione standard. Se `ROVER_MISSIONS_DIR` punta a un percorso personalizzato, la cartella predefinita è `replay-runs` accanto a quella delle missioni. Imposta `ROVER_REPLAY_LOG_DIR` nel servizio Rover per usare un percorso scrivibile persistente. Con overlayroot, un log sullo strato temporaneo può sparire al riavvio.
 
-Il file contiene posizione e timestamp FIX, orientamento, bersaglio, look-ahead, errore laterale, curvatura, recupero trazione e PWM SX/DX inviati al driver. La riga finale riporta motivo dello stop, ultimo comando, controlli e numero di campioni scartati. Il journal indica il percorso con `[REPLAY] Log corsa`. La scrittura avviene fuori dal ciclo di guida.
+Il file contiene posizione e timestamp FIX, orientamento, bersaglio, look-ahead, errore laterale, curvatura, recupero trazione e PWM SX/DX inviati al driver. La riga finale riporta motivo dello stop, ultimo comando, controlli e numero di campioni scartati. Per i controlli che forniscono una misura, il resoconto include valore rilevato, soglia e unità. Lo scostamento laterale distingue la soglia su traccia (`track_error_m`) da quella sul raccordo (`approach_error_m`). Per una rotazione il resoconto indica quali limiti tra traslazione e durata sono stati superati. L'HP riceve gli stessi controlli per il suo registro errori. Il journal indica il percorso con `[REPLAY] Log corsa`. La scrittura avviene fuori dal ciclo di guida.
 
 ## Aggiornare e verificare il Raspberry
 

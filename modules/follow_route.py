@@ -109,10 +109,11 @@ def replay_parameters(profile, overrides):
 class RouteStop(Exception):
     """The active run must end and both motors must return to neutral."""
 
-    def __init__(self, reason, *, checks=None, confirmation=None):
+    def __init__(self, reason, *, checks=None, confirmation=None, recovery_action=None):
         super().__init__(reason)
         self.checks = checks
         self.confirmation = confirmation
+        self.recovery_action = recovery_action
 
 
 def angle_delta(degrees):
@@ -238,7 +239,8 @@ def resume_entry(ordered, progress, pose, heading, clearance, margin, *, recover
         except RouteStop:
             continue
         return progress + advance, length, path
-    raise RouteStop("Nessun raccordo di ripresa valido in avanti. Riposiziona il Rover")
+    raise RouteStop("Nessun raccordo di ripresa valido in avanti. Riposiziona il Rover",
+                    recovery_action="join_nearby")
 
 
 def route_tangent(ordered, progress):
@@ -273,7 +275,10 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_pro
             projections.append((math.dist(pose, point), error, along))
         distance, _, along = min(projections)
         if distance > radius:
-            raise RouteStop(f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover")
+            detail = f"Nessun punto di aggancio utile entro {radius:g} m dalla posa del Rover"
+            raise RouteStop(detail, checks={"join_distance_m": {
+                "ok": False, "detail": detail, "actual": distance, "max": radius, "unit": "m",
+            }})
     if fixed_progress is None:
         if after_progress is not None:
             along = after_progress
@@ -605,13 +610,27 @@ class RoverFollower:
                 if abs(result.get("target_heading_error_deg", 0)) >= 90:
                     result["reason"] = "Bersaglio dietro al Rover. Riallinea il Rover e ripeti la misura GNSS."
         if not result["ready"]:
-            raise RouteStop(result["reason"], checks=result["sensor_checks"], confirmation=result.get("confirmation"))
+            failed_checks = result.get("failed_checks", {})
+            if "cross_track" in failed_checks:
+                key = "approach_error_m" if self.approaching else "track_error_m"
+                failed_checks = {key: failed_checks["cross_track"]}
+            raise RouteStop(result["reason"], checks={**result["sensor_checks"], **failed_checks},
+                            confirmation=result.get("confirmation"))
         if result["boundary_clearance_m"] < self.clearance:
-            raise RouteStop("Margine di arresto dal geofence insufficiente", confirmation="fence")
+            detail = "Margine di arresto dal geofence insufficiente"
+            raise RouteStop(detail, confirmation="fence", checks={"fence": {
+                "ok": False, "detail": detail, "actual": result["boundary_clearance_m"],
+                "min": self.clearance, "unit": "m",
+            }})
         if result.get("pivot_required") and self.pivot_start is None:
             turn_drift = self.join_turn_drift if join_turn else PIVOT_MAX_DRIFT_M
-            if self.route.boundary_clearance(self._position(gps)) < self.clearance + turn_drift:
-                raise RouteStop("Margine dal geofence insufficiente per la rotazione", confirmation="fence")
+            actual_clearance = self.route.boundary_clearance(self._position(gps))
+            if actual_clearance < self.clearance + turn_drift:
+                detail = "Margine dal geofence insufficiente per la rotazione"
+                raise RouteStop(detail, confirmation="fence", checks={"fence": {
+                    "ok": False, "detail": detail, "actual": actual_clearance,
+                    "min": self.clearance + turn_drift, "unit": "m",
+                }})
         if join_turn:
             result["join_turn"] = True
         return result
@@ -625,7 +644,7 @@ class RoverFollower:
                 raise
             if exc.confirmation == "rotation_rejoin" and self._begin_rejoin(gps, tick, progress):
                 return self.previous, {"alert": f"{exc}. Attesa prima del riaggancio automatico.",
-                                       "paused": True, "recovery": "forward_rejoin_wait"}
+                                       "paused": True, "recovery": "forward_rejoin_wait", "checks": exc.checks}
             if exc.confirmation != "speed_pending":
                 self.speed_faults.clear()
                 stamp = (gps.get("last_update")
@@ -640,7 +659,7 @@ class RoverFollower:
                         ):
                             return self.previous, {
                                 "alert": f"{exc}. Attesa prima del riaggancio automatico.",
-                                "paused": True, "recovery": "forward_rejoin_wait",
+                                "paused": True, "recovery": "forward_rejoin_wait", "checks": exc.checks,
                             }
                         raise
             else:
@@ -652,7 +671,7 @@ class RoverFollower:
             self.traction_boost_started = None
             if self.pivot_yaw is not None and exc.confirmation != "rotation":
                 self.pivot_yaw = (self.pivot_yaw[0], tick)
-            return self.previous, {"alert": str(exc), "paused": True}
+            return self.previous, {"alert": str(exc), "paused": True, "checks": exc.checks}
         self.pending_fault = None
         return outcome
 
@@ -673,8 +692,12 @@ class RoverFollower:
         progress, started, first_fix = self.pending_rejoin
         pose = self._position(gps)
         clearance = self.mission_route.boundary_clearance
-        if clearance(pose) < self.clearance:
-            raise RouteStop("Margine di arresto dal geofence insufficiente", confirmation="fence")
+        actual_clearance = clearance(pose)
+        if actual_clearance < self.clearance:
+            detail = "Margine di arresto dal geofence insufficiente"
+            raise RouteStop(detail, confirmation="fence", checks={"fence": {
+                "ok": False, "detail": detail, "actual": actual_clearance, "min": self.clearance, "unit": "m",
+            }})
         ground_speed, fix_speed = speeds
         stationary = (gps["last_update"] > first_fix and fix_speed is not None
                       and fix_speed <= TRACTION_BOOST_STILL_MPS
@@ -691,7 +714,7 @@ class RoverFollower:
                 after_progress=progress, lookahead=self.mission_route.controller.lookahead_m,
             )
         except RouteStop as exc:
-            raise RouteStop(f"Riaggancio automatico non riuscito: {exc}") from exc
+            raise RouteStop(f"Riaggancio automatico non riuscito: {exc}", checks=exc.checks) from exc
         self.pending_rejoin = None
         self.ordered.progress = self.rejoined_at_m = target
         self.ordered.previous_pose = None
@@ -712,7 +735,10 @@ class RoverFollower:
             raise RouteStop("Orientamento iniziale non acquisito")
         max_gap = MAX_WEB_CONTROL_GAP_S if self.adaptive else MAX_MOTOR_RAMP_INTERVAL_S
         if not (0 < elapsed <= max_gap):
-            raise RouteStop("Ritardo nel ciclo di controllo")
+            detail = "Ritardo nel ciclo di controllo"
+            raise RouteStop(detail, checks={"control_interval_s": {
+                "ok": False, "detail": detail, "actual": elapsed, "max": max_gap, "unit": "s",
+            }})
         # A longer gap must not increase the maximum change in a single motor command.
         elapsed = min(elapsed, MAX_MOTOR_RAMP_INTERVAL_S)
         speeds = None
@@ -721,7 +747,9 @@ class RoverFollower:
                                    rtcm.get("connected"), rtcm.get("age_seconds"), None)
             for key in ("rtk", "rtcm"):
                 if not checks[key]["ok"]:
-                    raise RouteStop(checks[key]["detail"], checks={key: checks[key]}, confirmation=key)
+                    raise RouteStop(checks[key]["detail"], checks={
+                        name: checks[name] for name in ("rtk", "rtcm")
+                    }, confirmation=key)
             if not all(type(value) in (float, int) and abs(value) <= bound
                        for value, bound in ((gps.get("lat"), 90), (gps.get("lon"), 180))):
                 raise RouteStop("Posizione GNSS non valida", confirmation="rtk")
@@ -923,6 +951,7 @@ class RoverFollower:
                 self.last_fix = (fix_time, utc, pose)
 
         pending = None
+        failed_checks = {}
         for key, sample, value, limit, reason in (
                 ("rmc", stamp, ground_speed, self.rmc_speed_limit, "Velocita GNSS oltre il limite"),
                 ("fix", fix_time, self.fix_speed, self.fix_speed_limit,
@@ -934,16 +963,18 @@ class RoverFollower:
                 detail = (f"{reason} (limite {limit:.3f} m/s, RMC {rmc}, "
                           f"tra FIX {fixes}, PWM SX/DX {self.previous[0]}/{self.previous[1]}%, "
                           f"intervallo FIX {timing})")
+                failed = {"ok": False, "detail": detail, "actual": value, "max": limit, "unit": "m/s"}
                 if tick is None:
-                    raise RouteStop(detail)
+                    raise RouteStop(detail, checks={f"{key}_speed_mps": failed})
                 started, first_sample = self.speed_faults.setdefault(key, (tick, sample))
                 if tick - started > FAULT_CONFIRM_S and sample > first_sample:
-                    raise RouteStop(detail)
+                    raise RouteStop(detail, checks={f"{key}_speed_mps": failed})
+                failed_checks[f"{key}_speed_mps"] = failed
                 pending = pending or detail
             else:
                 self.speed_faults.pop(key, None)
         if pending:
-            raise RouteStop(pending, confirmation="speed_pending")
+            raise RouteStop(pending, checks=failed_checks, confirmation="speed_pending")
         return ground_speed, self.fix_speed
 
     @staticmethod
@@ -998,9 +1029,15 @@ class RoverFollower:
         drift = math.dist(pose, start_pose)
         duration = tick - started
         if drift > drift_limit or duration > duration_limit:
-            raise RouteStop(f"Rotazione oltre i limiti di spostamento o durata "
-                            f"({drift:.2f}/{drift_limit:.2f} m, {duration:.1f}/{duration_limit:g} s)",
-                            confirmation="rotation_rejoin")
+            detail = (f"Rotazione oltre i limiti di spostamento o durata "
+                      f"({drift:.2f}/{drift_limit:.2f} m, {duration:.1f}/{duration_limit:g} s)")
+            failed_checks = {
+                key: {"ok": False, "detail": detail, "actual": actual, "max": limit, "unit": unit}
+                for key, actual, limit, unit in (("pivot_drift_m", drift, drift_limit, "m"),
+                                                  ("pivot_seconds", duration, duration_limit, "s"))
+                if actual > limit
+            }
+            raise RouteStop(detail, checks=failed_checks, confirmation="rotation_rejoin")
         if abs(error) <= JOIN_ALIGNMENT_DEG:
             self.pivot_start = None
             self.pivot_target = None

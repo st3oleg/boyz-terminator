@@ -44,18 +44,21 @@ def _freshness(label, age, limit):
     try:
         age = _finite(age, f"età {label}")
     except ValueError:
-        return {"ok": False, "detail": f"{label}: età del dato indisponibile"}
+        return {"ok": False, "detail": f"{label}: età del dato indisponibile",
+                "actual": None, "min": 0, "max": limit, "unit": "s"}
     ok = 0 <= age <= limit
     state = "" if ok else " · orario futuro" if age < 0 else " · dato obsoleto"
     detail = f"{label}: {age:.2f} s (limite {limit:g} s){state}"
-    return {"ok": ok, "detail": detail}
+    return {"ok": ok, "detail": detail, "actual": age, "min": 0, "max": limit, "unit": "s"}
 
 
 def sensor_checks(rtk_status, fix_age, rtcm_connected, rtcm_age, imu_age):
     rtk = (_freshness("RTK FIX", fix_age, MAX_FIX_AGE_S) if rtk_status == "FIX"
-           else {"ok": False, "detail": f"RTK FIX assente (stato {rtk_status or 'sconosciuto'})"})
+           else {"ok": False, "detail": f"RTK FIX assente (stato {rtk_status or 'sconosciuto'})",
+                 "actual": rtk_status, "expected": "FIX"})
     rtcm = (_freshness("Correzioni RTCM", rtcm_age, MAX_RTCM_AGE_S) if rtcm_connected
-            else {"ok": False, "detail": "Correzioni RTCM non connesse"})
+            else {"ok": False, "detail": "Correzioni RTCM non connesse",
+                  "actual": rtcm_connected, "expected": True})
     return {"rtk": rtk, "rtcm": rtcm, "imu": _freshness("IMU", imu_age, MAX_IMU_AGE_S)}
 
 def _distance_to_segment(point, start, end):
@@ -420,6 +423,8 @@ class RouteReplay:
         if clearance < self.margin_m:
             result["reason"] = "Rover fuori geofence o troppo vicino al bordo"
             result["confirmation"] = "fence"
+            result["failed_checks"] = {"fence": {"ok": False, "detail": result["reason"],
+                                                 "actual": clearance, "min": self.margin_m, "unit": "m"}}
             return result
         if ordered is None:
             cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
@@ -444,6 +449,8 @@ class RouteReplay:
             limit = f"{cross_limit_m:g}".replace(".", ",")
             result["reason"] = f"Errore laterale oltre {limit} m"
             result["confirmation"] = "cross_track"
+            result["failed_checks"] = {"cross_track": {"ok": False, "detail": result["reason"],
+                                                       "actual": cross, "max": cross_limit_m, "unit": "m"}}
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)

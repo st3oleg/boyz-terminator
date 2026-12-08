@@ -423,12 +423,14 @@ class WebReplay:
         errors = []
         if drift > 0.5:
             errors.append(position_detail)
-        checks["position"] = {"ok": drift <= 0.5, "detail": position_detail}
+        checks["position"] = {"ok": drift <= 0.5, "detail": position_detail,
+                              "actual": drift, "max": 0.5, "unit": "m"}
         if not 0 <= age <= CALIBRATION_SECONDS:
             detail = (f"Riferimento orientamento GNSS scaduto: età {age:.1f} s (limite {CALIBRATION_SECONDS} s)"
                       if heading_timestamp else "Orientamento GNSS da rimisurare dopo la guida manuale")
             errors.append(detail)
-            checks["orientation"] = {"ok": False, "detail": detail}
+            checks["orientation"] = {"ok": False, "detail": detail, "actual": age if heading_timestamp else None,
+                                     "min": 0, "max": CALIBRATION_SECONDS, "unit": "s"}
         else:
             checks["orientation"] = {"ok": True, "detail": f"Direzione GNSS confermata · età {age:.1f} s"}
         if errors:
@@ -534,7 +536,7 @@ class WebReplay:
             progress = session.resume_progress
             checkpoint_reference = session.resume_reference
             if session.replay_input is None or progress is None or checkpoint_reference is None:
-                raise RouteStop("Non c'è una corsa interrotta da riprendere")
+                raise RouteStop("Non c'è una corsa interrotta da riprendere", recovery_action="join_nearby")
             data = session.replay_input
             with check(session.checks, "position", "Due nuovi FIX confermati a motori fermi"):
                 stopped = await self.confirm_resume_stationary(session)
@@ -548,7 +550,13 @@ class WebReplay:
                     advice = "Usa Aggancia da qui." if stationary_compass else "Ripeti la misura GNSS."
                     detail = f"Posa di ripresa cambiata ({forward:.2f} m avanti, {lateral:.2f} m di lato). {advice}"
                     session.checks["orientation"] = {"ok": False, "detail": detail}
-                    raise RouteStop(detail)
+                    if lateral > 0.30:
+                        session.checks["resume_lateral_m"] = {"ok": False, "detail": detail, "actual": lateral,
+                                                              "max": 0.30, "unit": "m"}
+                    if not -0.2 <= forward <= 2:
+                        session.checks["resume_forward_m"] = {"ok": False, "detail": detail, "actual": forward,
+                                                              "min": -0.2, "max": 2.0, "unit": "m"}
+                    raise RouteStop(detail, recovery_action="join_nearby" if stationary_compass else None)
                 reference = (heading, {
                     "lat": stopped["lat"], "lon": stopped["lon"], "fix_timestamp": stopped["last_update"],
                     "heading_timestamp": checkpoint.get("heading_timestamp", checkpoint["fix_timestamp"]),
@@ -631,6 +639,7 @@ class WebReplay:
         last_incident = None
         last_snapshot = None
         last_command = (0, 0)
+        recovery_action = None
         session.guidance_input = session.guidance_frame = session.drive_alert = None
         reason = "Validazione scaduta. Verifica di nuovo la posa" if validation else "Attesa avvio scaduta"
         try:
@@ -685,6 +694,10 @@ class WebReplay:
                         entry = {"timestamp": snapshot[-1], "recovery": incident[0], "detail": incident[1],
                                  "pwm": command, "attempted_pwm": plan.get("attempted_pwm"),
                                  "progress_m": follower.ordered.progress if follower.ordered is not None else None}
+                        failed_checks = {name: check for name, check in (plan.get("checks") or {}).items()
+                                         if check["ok"] is False}
+                        if failed_checks:
+                            entry["failed_checks"] = failed_checks
                         incidents.append(entry)
                         if len(incidents) > 200:
                             incidents.pop(0)
@@ -724,6 +737,7 @@ class WebReplay:
             if exc.checks:
                 session.checks.update(exc.checks)
             reason = str(exc)
+            recovery_action = exc.recovery_action
         except ValueError as exc:
             reason = str(exc)
         except (ConnectionError, asyncio.TimeoutError):
@@ -757,6 +771,10 @@ class WebReplay:
             presence = session.presence_diagnostics(time.monotonic())
             print(f"[REPLAY] Diagnostica presenza: {json.dumps(presence, separators=(',', ':'))}", flush=True)
             details["presence"] = presence
+            session.checks["presence"] = {"ok": False, "detail": reason, "actual": presence["last_valid_age_ms"],
+                                          "max": WEB_REPLAY_HOLD_TIMEOUT_S * 1000, "unit": "ms"}
+        if recovery_action is not None:
+            details["recovery_action"] = recovery_action
         if run_log is not None:
             gps = last_snapshot[0] if last_snapshot else {}
             run_log.finish(reason=reason, last_pwm=last_command, lat=gps.get("lat"), lon=gps.get("lon"),
@@ -770,7 +788,7 @@ class WebReplay:
                                      diagnostics={"events": incidents, "last_pwm": last_command,
                                                   "parameters": parameters,
                                                   "log_file": run_log.path.name if run_log else None}
-                                     if last_step is not None else None, **details)
+                                      if last_step is not None or run_log is not None else None, **details)
 
     async def publish_presence(self, session):
         try:
@@ -884,9 +902,13 @@ class WebReplay:
                         await self.prepare(session, data, resume=action == "resume", join_nearby=action == "join_nearby",
                                            stationary_compass=data.get("stationary_compass") is True)
                 except (RouteStop, AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as exc:
-                    await session.status("blocked", str(exc), checks=session.checks if action in ("prepare", "resume", "join_nearby") else {},
+                    checks = session.checks if action in ("prepare", "resume", "join_nearby") else {}
+                    if isinstance(exc, RouteStop) and exc.checks:
+                        checks.update(exc.checks)
+                    await session.status("blocked", str(exc), checks=checks,
                                          resume_available=session.resume_progress is not None,
-                                         interruptions=session.interruptions)
+                                         interruptions=session.interruptions,
+                                         recovery_action=exc.recovery_action if isinstance(exc, RouteStop) else None)
         finally:
             self.sessions.discard(session)
             if self.manual_owner is session:

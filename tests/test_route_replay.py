@@ -369,6 +369,16 @@ class ActuationTests(unittest.TestCase):
                 follower._pivot_step({}, 95, pose, -5, 0.2, 0.2)
         self.assertEqual(follower.pivot_pwm, 40)
 
+    def test_pivot_stop_reports_only_the_exceeded_limit(self):
+        follower = RoverFollower(self.route, self.profile, adaptive=True)
+        follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, (0, 0), 0, 0, 0.2)
+        with self.assertRaisesRegex(RouteStop, "Rotazione oltre i limiti") as stopped:
+            follower._pivot_step({}, 90, (0.53, 0), 0, 3, 0.2)
+        self.assertEqual(set(stopped.exception.checks), {"pivot_drift_m"})
+        drift = stopped.exception.checks["pivot_drift_m"]
+        self.assertEqual(drift["actual"], 0.53)
+        self.assertEqual(drift["max"], follower.parameters["pivot_drift_m"])
+
     def test_failed_rotation_rejoins_forward_after_two_seconds_with_fresh_fix(self):
         profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
         profile = json.loads(profile_path.read_text(encoding="utf-8"))
