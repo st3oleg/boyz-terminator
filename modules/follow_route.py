@@ -197,7 +197,7 @@ def route_tangent(ordered, progress):
 
 
 def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_progress=None):
-    """Plan a tangent entry two metres after the closest projection on the trace."""
+    """Plan a forward entry two metres after the closest projection on the trace."""
     progress = fixed_progress
     if progress is None:
         candidates = []
@@ -224,14 +224,27 @@ def nearby_entry(ordered, pose, heading, clearance, margin, radius, *, fixed_pro
         if clearance(pose) >= margin and abs(angle_delta(heading - math.degrees(arrival))) <= JOIN_ALIGNMENT_DEG:
             return progress, None
         raise RouteStop("Rover vicino all’ingresso ma non allineato alla tangente o fuori margine")
-    length, path = approach_path(
-        pose, math.radians(heading), goal, arrival, clearance, margin,
-        max_curvature=NEARBY_JOIN_MAX_CURVATURE, min_handle_m=0.1,
-    )
     dx, dy = goal[0] - pose[0], goal[1] - pose[1]
-    if any((b[0] - a[0]) * dx + (b[1] - a[1]) * dy < -1e-8 for a, b in zip(path, path[1:])):
-        raise RouteStop("Nessun raccordo tangente in avanti. Riallinea il Rover verso il punto di ingresso")
-    return progress, (length, path)
+    bearing_offset = angle_delta(math.degrees(math.atan2(dy, dx) - arrival))
+    # If exact tangency is too tight, approach from the current side and let tracking finish the alignment.
+    offsets = dict.fromkeys(math.copysign(min(abs(bearing_offset), step), bearing_offset)
+                            for step in (0, 5, 10, 15, JOIN_ALIGNMENT_DEG - 2, JOIN_ALIGNMENT_DEG))
+    for offset in offsets:
+        try:
+            length, path = approach_path(
+                pose, math.radians(heading), goal, arrival + math.radians(offset), clearance, margin,
+                max_curvature=NEARBY_JOIN_MAX_CURVATURE, min_handle_m=0.1,
+            )
+        except RouteStop:
+            continue
+        a, b = path[-2:]
+        final_error = angle_delta(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]) - arrival))
+        if abs(final_error) > JOIN_ALIGNMENT_DEG:
+            continue
+        if any((b[0] - a[0]) * dx + (b[1] - a[1]) * dy < -1e-8 for a, b in zip(path, path[1:])):
+            continue
+        return progress, (length, path)
+    raise RouteStop("Nessun raccordo in avanti entro 20° dalla tangente compatibile con geofence e curvatura")
 
 
 class RoverFollower:

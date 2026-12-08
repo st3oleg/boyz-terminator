@@ -304,6 +304,27 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 1 m"):
                     follower.step(off_track, sample(90, now + 0.4), rtcm, now + 0.4, 1.2, 0.2)
 
+    def test_small_arrival_angle_is_corrected_while_following_the_trace(self):
+        self.lateral = 1.3
+        gps, _, rtcm, now = self.snapshot()
+        gps["lon"] = self.longitude_at(7.0)
+        imu = {"source": "WT9011DCL", "heading_deg": 90, "last_update": now}
+        follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
+                                  self.replay.fence_path, use_compass=True, join_nearby=True)
+        follower.align(gps, imu, rtcm, now)
+        self.assertAlmostEqual(follower.join_progress_m, 9.0, places=2)
+        a, b = follower.route.path[-2:]
+        course = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+        self.assertGreater(abs(course), 5)
+        self.assertLessEqual(abs(course), 20)
+        at_entry = {**gps, "lat": self.latitude, "lon": self.longitude_at(9.0), "last_update": now + 0.2}
+        command, plan = follower.step(at_entry, {**imu, "heading_deg": 90 - course, "last_update": now + 0.2},
+                                      rtcm, now + 0.2, 1.0, 0.2)
+        self.assertEqual(plan["phase"], "traccia")
+        self.assertFalse(plan.get("join_turn"))
+        self.assertGreater(plan["curvature_1pm"], 0)
+        self.assertTrue(all(pct > 0 for pct in command))
+
     def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
         snapshot = self.snapshot()
         follower = build_follower(self.session.replay_input, (0, snapshot[0]), self.replay.profile_path,

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from modules.follow_route import RoverFollower, RouteStop, nearby_entry, resume_entry, supervise
+from modules.follow_route import RoverFollower, RouteStop, approach_path, nearby_entry, resume_entry, supervise
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import MotorCalibration, OrderedRoute, RouteReplay, list_mission_history, load_mission
 
@@ -288,6 +288,24 @@ class RouteReplayTests(unittest.TestCase):
             self.assertLess(abs(end[1] - before[1]), 0.1 * abs(end[0] - before[0]))
         with self.assertRaisesRegex(RouteStop, "Traccia troppo corta"):
             nearby_entry(OrderedRoute([(0, 0), (2, 0)]), (0, 4), -90, lambda _: 10, 2, 20)
+
+    def test_parallel_pose_can_enter_at_fixed_point_with_small_heading_error(self):
+        ordered = OrderedRoute([(0, 0), (20, 0)])
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                pose = (10, side * 1.3)
+                goal = (12, 0)
+                with self.assertRaisesRegex(RouteStop, "geofence e curvatura"):
+                    approach_path(pose, 0, goal, 0, lambda _: 10, 2, max_curvature=1, min_handle_m=0.1)
+                progress, (_, path) = nearby_entry(ordered, pose, 0, lambda _: 10, 2, 20)
+                self.assertEqual(progress, 12)
+                self.assertEqual(path[-1], goal)
+                a, b = path[-2:]
+                heading = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+                self.assertGreater(-side * heading, 0)
+                self.assertLessEqual(abs(heading), 20)
+                with self.assertRaisesRegex(RouteStop, "geofence"):
+                    nearby_entry(ordered, pose, 0, lambda p: 1 if 0.3 < abs(p[1]) < 0.8 else 10, 2, 20)
 
 
 class ActuationTests(unittest.TestCase):
