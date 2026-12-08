@@ -255,7 +255,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ready["checks"]["alignment"]["ok"])
             self.assertEqual(ready["checks"]["orientation"]["detail"], "Bussola WT9011DCL verificata")
             progress = validation["join_progress_m"]
-            self.assertGreater(progress, 7.0)
+            self.assertGreaterEqual(progress, 6.99)
             self.assertLessEqual(progress, 15.0)
             self.assertGreater(len(validation["approach"]), 2)
             start, end = validation["approach"][0], validation["approach"][-1]
@@ -293,8 +293,9 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         try:
             ready = await self.session.socket.until("ready")
             accepted = ready["validation"]["parameters"]
-            self.assertEqual({key: accepted[key] for key in parameters}, parameters)
-            self.assertEqual(ready["validation"]["guidance"]["lookahead_m"], 1.5)
+            self.assertEqual({key: accepted[key] for key in parameters}, {**parameters, "lookahead_m": 1.0})
+            self.assertEqual(accepted["lookahead_70_m"], 1.0)
+            self.assertEqual(ready["validation"]["guidance"]["lookahead_m"], 1.0)
             self.assertEqual(ready["checks"]["rtk"]["max"], 0.5)
             self.assertEqual(ready["checks"]["rtcm"]["max"], 1.0)
             self.assertIn("1.1 m", ready["checks"]["profile"]["detail"])
@@ -361,7 +362,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failure["unit"], "m")
         self.assertNotIn("track_error_m", stopped.exception.checks)
 
-    def test_tangent_join_enters_trace_from_either_side_without_a_planned_pivot(self):
+    def test_connector_stops_and_pivots_in_place_before_following_from_either_side(self):
         self.replay.use_compass = True
         for side, departure in [(1, 180), (-1, 0)]:
             with self.subTest(departure=departure):
@@ -375,21 +376,33 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                     return {"source": "WT9011DCL", "heading_deg": heading, "last_update": time}
                 follower.align(gps, sample(departure, now), rtcm, now)
                 self.assertTrue(follower.approaching)
-                self.assertGreater(follower.join_progress_m, 7.0)
-                a, b = follower.route.path[-2:]
-                course = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+                self.assertGreaterEqual(follower.join_progress_m, 6.99)
                 near = {**gps, "lat": self.latitude, "lon": self.longitude_at(follower.join_progress_m),
                         "last_update": now + 0.2}
-                cmd, plan = follower.step(near, sample(90 - course, now + 0.2), rtcm, now + 0.2, 1.0, 0.2)
-                self.assertEqual(plan["phase"], "traccia")
-                self.assertFalse(plan.get("join_turn"))
-                self.assertTrue(all(pct > 0 for pct in cmd))
-                off_track = {**near, "lat": self.latitude + math.degrees(side * 3.4 / EARTH_RADIUS_M),
-                             "last_update": now + 0.4}
-                with self.assertRaisesRegex(RouteStop, "Errore laterale oltre 1 m"):
-                    follower.step(off_track, sample(90, now + 0.4), rtcm, now + 0.4, 1.2, 0.2)
+                entry_progress = follower.ordered.progress
 
-    def test_small_arrival_angle_is_corrected_while_following_the_trace(self):
+                def step(at, heading, *, fix_at=None):
+                    fix = {**near, "last_update": now + (at if fix_at is None else fix_at)}
+                    return follower.step(fix, sample(heading, now + at), rtcm, now + at, at, 0.2)
+
+                command, plan = step(0.2, departure)
+                self.assertEqual((command, plan["phase"]), ((0, 0), "allineamento"))
+                self.assertEqual(step(0.4, departure, fix_at=0.2)[0], (0, 0))
+                self.assertIsNone(follower.pivot_start)
+                self.assertEqual(step(0.6, departure)[0], (0, 0))
+                command, plan = step(0.8, departure - side * 10)
+                self.assertEqual(plan["phase"], "rotazione")
+                self.assertLess(command[0] * command[1], 0)
+                self.assertEqual(follower.ordered.progress, entry_progress)
+                self.assertEqual(step(1.0, 90)[0], (0, 0))
+                self.assertEqual(step(1.2, 90, fix_at=1.0)[0], (0, 0))
+                self.assertEqual(step(1.4, 90)[0], (0, 0))
+                command, plan = step(1.6, 90)
+                self.assertEqual(plan["phase"], "traccia")
+                self.assertEqual(plan["lookahead_m"], 1.0)
+                self.assertTrue(all(pct > 0 for pct in command))
+
+    def test_overshooting_the_connector_stops_and_replans_a_forward_entry(self):
         self.lateral = 1.3
         gps, _, rtcm, now = self.snapshot()
         gps["lon"] = self.longitude_at(7.0)
@@ -397,18 +410,33 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         follower = build_follower(self.session.replay_input, (0, gps), self.replay.profile_path,
                                   self.replay.fence_path, use_compass=True, join_nearby=True)
         follower.align(gps, imu, rtcm, now)
-        self.assertGreater(follower.join_progress_m, 7.0)
         a, b = follower.route.path[-2:]
-        course = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
-        self.assertGreater(abs(course), 20)
-        at_entry = {**gps, "lat": self.latitude, "lon": self.longitude_at(follower.join_progress_m),
-                    "last_update": now + 0.2}
-        command, plan = follower.step(at_entry, {**imu, "heading_deg": 90 - course, "last_update": now + 0.2},
-                                      rtcm, now + 0.2, 1.0, 0.2)
-        self.assertEqual(plan["phase"], "traccia")
-        self.assertFalse(plan.get("join_turn"))
-        self.assertGreater(plan["curvature_1pm"], 0)
-        self.assertTrue(all(pct > 0 for pct in command))
+        delta = (b[0] - a[0], b[1] - a[1])
+        overshot = tuple(end + d * 0.7 / math.hypot(*delta) for end, d in zip(b, delta))
+        lat, lon = follower.route.latlon_at(overshot)
+        progress = follower.join_progress_m
+
+        def step(at):
+            sample = {**gps, "lat": lat, "lon": lon, "last_update": now + at}
+            return follower.step(sample, {**imu, "last_update": now + at}, rtcm, now + at, at, 0.2)
+
+        command, plan = step(0.2)
+        self.assertEqual((command, plan["phase"]), ((0, 0), "allineamento"))
+        self.assertIsNone(follower.pending_rejoin)
+        command, plan = step(0.4)
+        self.assertEqual((command, plan["recovery"]), ((0, 0), "forward_rejoin_wait"))
+        self.assertEqual(follower.pending_rejoin[0], progress)
+        self.assertEqual(step(1.0)[0], (0, 0))
+        next_entry = progress + 1.5
+        connector = (2.0, [overshot, follower.ordered.point_at(next_entry)])
+        plans = [RouteStop("Il Rover guarda dalla parte opposta"), (next_entry, connector)]
+        with patch("modules.follow_route.nearby_entry", side_effect=plans) as replan:
+            command, plan = step(2.6)
+        self.assertEqual((command, plan["recovery"]), ((0, 0), "forward_rejoin"))
+        self.assertEqual(replan.call_args.kwargs["after_progress"], progress)
+        self.assertTrue(replan.call_args.kwargs["pivot_before_connector"])
+        self.assertEqual(follower.entry_progress, next_entry)
+        self.assertTrue(follower.approaching)
 
     def test_heading_changes_only_after_a_distinct_fix_with_displacement(self):
         snapshot = self.snapshot()
@@ -820,7 +848,7 @@ class ReplayFenceTest(unittest.TestCase):
                                   None, ROOT / "profilo_guida.json", path)
         self.assertEqual(follower.route.margin_m, follower.clearance)
         self.assertEqual(follower.entry_radius, 5)
-        self.assertEqual(follower.route.controller.lookahead_m, 3.0)
+        self.assertEqual(follower.route.controller.lookahead_m, 1.0)
         self.assertGreater(follower.route.length_m, 30)
 
 

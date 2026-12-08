@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 
 from modules.follow_route import (
-    HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S,
+    HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S, SUPERVISED_LOOKAHEAD_M,
     RouteStop, RoverFollower, angle_delta, replay_parameter_spec, replay_parameters,
 )
 from modules.geofence_store import load_geofence, normalize_geofence
@@ -113,7 +113,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
             raise ValueError("Profilo di guida non valido")
         if _finite(profile.get("clearance_m"), "margine di arresto") < 0.75:
             raise ValueError("Margine di arresto inferiore al minimo del geofence")
-        parameters = replay_parameters(profile, data.get("parameters", {}))
+        parameters = replay_parameters(profile, data.get("parameters", {}), supervised=True)
         clearance = parameters["clearance_m"]
     with check(checks, "mission", "Geometria compatibile con il margine del profilo"):
         route = build_route(data, local_fence, clearance, None if hub_selection else selected_fence,
@@ -122,7 +122,7 @@ def build_follower(data, reference, profile_path, fence_path, checks=None, *, re
         return RoverFollower(route, profile, approach_reference=reference, straight=True,
                              entry_radius=WEB_ENTRY_RADIUS_M, allow_loop=True, adaptive=True,
                              resume_from_m=resume_from_m, gnss_heading_only=True, use_compass=use_compass,
-                             join_nearby=join_nearby, confirm_faults=confirm_faults, parameters=parameters)
+                             join_nearby=join_nearby, confirm_faults=confirm_faults, parameters=parameters, supervised=True)
 
 
 def build_route(data, local_fence, clearance, selected_fence, *, lookahead=WEB_LOOKAHEAD_M):
@@ -138,9 +138,9 @@ def parameter_capability(profile_path):
     profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
     motor = profile["motor_calibration"]
     # Older HP pages render only the inputs they know and iterate over every legacy field.
-    fields = replay_parameter_spec(profile, extended=False)
-    additional = {key: value for key, value in replay_parameter_spec(profile).items() if key not in fields}
-    return {"fields": fields, "additional_fields": additional, "limits": {
+    fields = replay_parameter_spec(profile, extended=False, supervised=True)
+    additional = {key: value for key, value in replay_parameter_spec(profile, supervised=True).items() if key not in fields}
+    return {"fields": fields, "additional_fields": additional, "fixed_lookahead_m": SUPERVISED_LOOKAHEAD_M, "limits": {
         "pwm_min": motor.get("min_pct", 0), "pwm_max": motor.get("max_pct", 40),
         "ramp_pct_per_s": motor.get("ramp_pct_per_s", 20), "clearance_m": profile["clearance_m"],
     }}
@@ -635,7 +635,7 @@ class WebReplay:
         validation = {"points_count": len(follower.mission_route.path),
                       "length_m": round(follower.mission_route.length_m, 2), "loop": follower.loop,
                       "repeat_loop": follower.repeat_loop,
-                      "entry_radius_m": follower.approach_goal,
+                      "entry_radius_m": follower.entry_tolerance if follower.entry_progress is not None else follower.approach_goal,
                       "join_progress_m": follower.join_progress_m,
                       "approach": approach, "guidance": guidance, "resumed": resume,
                       "remaining_seconds": remaining, "parameters": follower.parameters}
@@ -755,9 +755,9 @@ class WebReplay:
                         session.guidance_input = (follower.ordered, follower.ordered.progress, pose, heading,
                                                   follower.route.path if follower.approaching else None, plan)
                     if (not plan.get("paused") and session.replay_input is not None and follower.ordered is not None
+                            and follower.entry_progress is None
                             and not (follower.rejoined_at_m is not None and follower.approaching)
-                            and not (follower.join_progress_m is not None
-                                     and (follower.approaching or plan.get("join_turn")))):
+                            and not (follower.join_progress_m is not None and follower.approaching)):
                         # A new join has no completed section until the connector ends.
                         progress = (follower.resume_from_m or 0.0) if follower.approaching else follower.ordered.progress
                         session.resume_progress = progress

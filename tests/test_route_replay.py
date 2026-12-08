@@ -329,6 +329,21 @@ class RouteReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(RouteStop, "fine della traccia"):
             nearby_entry(OrderedRoute(points), (-0.3, 0.6), 0, lambda _: 10, 1, 5)
 
+    def test_connector_can_start_after_a_pivot_when_the_forward_branch_is_behind(self):
+        ordered = OrderedRoute([(0, 0), (5, 0), (10, 0)])
+        pose = (0, 1)
+        options = {"after_progress": 1.5, "lookahead": 1.0, "allow_entry_pivot": True}
+        with self.assertRaisesRegex(RouteStop, "Nessun raccordo"):
+            nearby_entry(ordered, pose, 180, lambda _: 10, 1, 10, **options)
+        progress, (_, connector) = nearby_entry(ordered, pose, 180, lambda _: 10, 1, 10,
+                                                pivot_before_connector=True, **options)
+        self.assertAlmostEqual(progress, 2.0)
+        self.assertEqual(connector[0], pose)
+        self.assertEqual(connector[-1], ordered.point_at(progress))
+        with self.assertRaisesRegex(RouteStop, "Nessun raccordo"):
+            nearby_entry(ordered, pose, 180, lambda _: 0.9, 1, 10, pivot_before_connector=True, **options)
+
+
 class ActuationTests(unittest.TestCase):
     def setUp(self):
         recorded = mission()
