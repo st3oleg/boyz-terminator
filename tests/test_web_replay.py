@@ -26,6 +26,8 @@ class GuidanceViewTest(unittest.TestCase):
             "target": {"x_east_m": 11.1, "y_north_m": 0.4},
             "curvature_1pm": 4.0, "command_curvature_1pm": 2.9,
             "phase": "raccordo", "lookahead_m": 0.8,
+            "heading_source": "Bussola WT9011DCL", "cross_track_error_m": 0.0,
+            "boundary_clearance_m": 8.25, "goal_distance_m": 0.75,
         })
         self.assertEqual(frame["track"][0], [4, 0])
         self.assertEqual(frame["track"][-1], [22, 0])
@@ -33,6 +35,11 @@ class GuidanceViewTest(unittest.TestCase):
         self.assertEqual(frame["pose"], [9.5, 0.4])
         self.assertEqual(frame["curvature"], 2.9)
         self.assertEqual(frame["remaining_m"], 20)
+        self.assertEqual(frame["heading_source"], "Bussola WT9011DCL")
+        self.assertEqual(frame["cross_track_error_m"], 0.0)
+        self.assertEqual(frame["boundary_clearance_m"], 8.25)
+        self.assertEqual(frame["goal_distance_m"], 0.75)
+        self.assertIsNone(frame["remaining_route_m"])
         self.assertEqual(frame["connector"], [[9, 0.4], [10, 0]])
         self.assertLessEqual(len(frame["track"]), 91)
 

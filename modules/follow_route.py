@@ -621,6 +621,7 @@ class RoverFollower:
         tangent = route_tangent(self.ordered, self.entry_progress)
         goal = self.ordered.point_at(self.entry_progress)
         return {"ready": True, "phase": "allineamento", "lookahead_m": SUPERVISED_LOOKAHEAD_M,
+                "heading_source": "Bussola WT9011DCL",
                 "goal_distance_m": math.dist(pose, goal), "boundary_clearance_m": clearance,
                 "target_heading_error_deg": angle_delta(math.degrees(tangent) - yaw),
                 "target": {"x_east_m": pose[0] + math.cos(tangent), "y_north_m": pose[1] + math.sin(tangent)}}
