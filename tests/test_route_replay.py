@@ -645,18 +645,25 @@ class ActuationTests(unittest.TestCase):
             for x, y, stamp in ((0, 0, 10), (0.25, 0, 10.5), (1.0, 0, 12), (1.0, 1, 14), (1.0, 2, 16))
         ]}, fence())
         gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
-        follower = RoverFollower(route, self.profile, adaptive=True, gnss_heading_only=True,
-                                 approach_reference=(0, gps))
         imu = {}
         rtcm = {"connected": True, "age_seconds": 0.1}
-        follower.align(gps, imu, rtcm, 100)
-        with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
-            _, result = follower.step(gps, imu, rtcm, 100, 0, 0.2)
-        self.assertLess(result["lookahead_m"], 2.2)
-        self.assertGreater(result["command_curvature_1pm"], 0)
-        self.assertAlmostEqual(result["command_curvature_1pm"], 1.2 * result["curvature_1pm"])
-        self.assertAlmostEqual(result["recorded_speed_mps"], 0.5)
-        self.assertAlmostEqual(commands.call_args.kwargs["speed_mps"], 0.5)
+        for gain in (None, 0.0, 1.6, 100.0):
+            with self.subTest(gain=gain):
+                parameters = {} if gain is None else {"steering_gain": gain}
+                follower = RoverFollower(route, self.profile, adaptive=True, gnss_heading_only=True,
+                                         approach_reference=(0, gps), parameters=parameters)
+                follower.align(gps, imu, rtcm, 100)
+                with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
+                    _, result = follower.step(gps, imu, rtcm, 100, 0, 0.2)
+                limit = math.nextafter(2.0 / follower.motors.track_width_m, 0.0)
+                requested = (1.2 if gain is None else gain) * result["curvature_1pm"]
+                self.assertLess(result["lookahead_m"], 2.2)
+                self.assertGreater(result["curvature_1pm"], 0)
+                self.assertAlmostEqual(result["command_curvature_1pm"], min(limit, requested))
+                if gain == 100.0:
+                    self.assertGreater(requested, limit)
+                self.assertAlmostEqual(result["recorded_speed_mps"], 0.5)
+                self.assertAlmostEqual(commands.call_args.kwargs["speed_mps"], 0.5)
 
     def test_route_steers_and_stops_at_goal(self):
         commands = self.drive("Meta raggiunta")

@@ -284,7 +284,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         self.replay.drive = lambda *_: self.fail("La validazione non deve comandare i motori")
         selection = self.replay.store_hub_selection(self.session.replay_input["mission"],
                                                     self.session.replay_input["geofence"])
-        parameters = {"lookahead_m": 1.5, "lookahead_45_m": 1.0, "max_speed_mps": 0.35,
+        parameters = {"lookahead_m": 1.5, "lookahead_45_m": 1.0, "max_speed_mps": 0.35, "steering_gain": 1.6,
                       "track_error_m": 0.6, "pivot_seconds": 10, "pwm_min_pct": 42,
                       "pwm_max_pct": 52, "accel_pct_per_s": 10, "clearance_m": 1.1,
                       "fix_max_age_s": 0.5, "rtcm_max_age_s": 1.0, "compass_max_age_s": 0.25}

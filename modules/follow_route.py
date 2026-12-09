@@ -84,7 +84,7 @@ def replay_parameter_spec(profile, *, extended=True, supervised=False):
         "lookahead_m": (WEB_LOOKAHEAD_M, 0.5, WEB_LOOKAHEAD_M),
         "lookahead_45_m": (WEB_LOOKAHEAD_AT_45_DEG_M, 0.5, WEB_LOOKAHEAD_M),
         "lookahead_70_m": (WEB_MIN_LOOKAHEAD_M, 0.5, WEB_LOOKAHEAD_M),
-        "steering_gain": (WEB_STEERING_GAIN, 0.8, WEB_STEERING_GAIN),
+        "steering_gain": (WEB_STEERING_GAIN, 0.0, 100.0),
         "track_error_m": (WEB_TRACK_ERROR_M, 0.25, WEB_TRACK_ERROR_M),
         "approach_error_m": (WEB_APPROACH_ERROR_M, 0.25, WEB_APPROACH_ERROR_M),
         "speed_scale": (1.0, 0.5, 1.0),
