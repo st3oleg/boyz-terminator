@@ -1309,7 +1309,7 @@ async def on_startup(app):
                 "--host=0.0.0.0",
                 f"--port={port}",
                 "--resolution=640x480",
-                "--desired-fps=15",
+                "--desired-fps=4",
                 "--format=mjpeg"
             ]
             process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
