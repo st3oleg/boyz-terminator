@@ -656,7 +656,7 @@ class ActuationTests(unittest.TestCase):
                 with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
                     _, result = follower.step(gps, imu, rtcm, 100, 0, 0.2)
                 limit = math.nextafter(2.0 / follower.motors.track_width_m, 0.0)
-                requested = (1.2 if gain is None else gain) * result["curvature_1pm"]
+                requested = (10.0 if gain is None else gain) * result["curvature_1pm"]
                 self.assertLess(result["lookahead_m"], 2.2)
                 self.assertGreater(result["curvature_1pm"], 0)
                 self.assertAlmostEqual(result["command_curvature_1pm"], min(limit, requested))
