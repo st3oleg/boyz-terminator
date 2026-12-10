@@ -1176,7 +1176,7 @@ async def telemetry_broadcaster(app):
                 "heading_deg": compass_heading(i_data, now),
             },
             "motors": {
-                # left/right_pct restano i comandi nominali mostrati nel front end.
+                # left/right_pct indicano i comandi nominali prima di trim e rampe.
                 "left_pct": pwr_sx,
                 "right_pct": pwr_dx,
                 "trim_pct": motor_trim_pct,

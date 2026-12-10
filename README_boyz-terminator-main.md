@@ -90,7 +90,7 @@ Per i gradini, il Rover aspetta 0,15 s dall'ultimo cambio di richiesta e raggiun
 
 ## Trim e curva di calibrazione motori
 
-Il cursore **Trim differenziale** corregge una deriva costante: un valore positivo aumenta il comando del motore destro e riduce quello sinistro; un valore negativo fa l'opposto. È una correzione relativa: per esempio, a `40%` nominale e trim `+5%`, il driver riceve circa `38%` a sinistra e `42%` a destra. La media resta circa uguale. Il trim è applicato prima del driver, salvato in `motor_calibration.json` e limitato a ±20%. Sul front end restano visibili i comandi nominali (a passi del 10%); la traccia registra anche trim, percentuali inviate al driver e PWM effettivi.
+Il cursore **Trim differenziale** corregge una deriva costante. Un valore positivo aumenta il comando del motore destro e riduce quello sinistro. A `40%` nominale e trim `+5%`, il driver riceve circa `38%` a sinistra e `42%` a destra. Il trim è salvato in `motor_calibration.json` e limitato a ±20%. Le barre PWM mostrano il comando di uscita con trim, rampe e correzione A/D applicati. La traccia registra anche i comandi nominali.
 
 Durante una prova di calibrazione rettilinea, lascia trim a `0%`, disattiva dry-run, percorri tratti dritti a ogni potenza nominale e attendi almeno 2 secondi dopo ogni cambio prima di raccogliere la velocità. Registra la prova con GNSS FIX. Il logger salva un punto a ogni nuovo aggiornamento GNSS (circa 1 Hz), insieme a velocità, comando motori, stato RTK, satelliti, orientamento IMU, età dei dati e stato/età RTCM. Queste metriche sono solo diagnostiche e non modificano i comandi né il Pure Pursuit.
 

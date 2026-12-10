@@ -17,7 +17,7 @@ DX effettivo = DX nominale × (1 + trim / 100)
 
 Il risultato è arrotondato a percentuale intera e limitato a `-100…+100%`. Un trim positivo aumenta DX e riduce SX; è il verso che tende a correggere una deriva verso destra in marcia avanti. Un trim negativo fa l'opposto. Per esempio, `40%` nominale con trim `+5%` dà circa `38%` a SX e `42%` a DX. La media resta circa invariata.
 
-La UI continua a mostrare il comando nominale, normalmente a passi di 10%, e il trim in un indicatore separato. Le percentuali effettive e i PWM inviati al driver vengono registrati per l'analisi. Il trim non è una misura della potenza elettrica o della velocità della ruota: il sistema attuale non ha encoder né feedback di corrente.
+Le barre PWM di Autopilota mostrano il comando d'uscita del Rover, che include trim, rampe e correzione dolce con A/D. Il cursore mostra il trim impostato. La traccia registra le percentuali nominali, le percentuali d'uscita e i PWM per l'analisi. Il comando PWM non misura la potenza elettrica o la velocità della ruota. Il sistema attuale non ha encoder né feedback di corrente.
 
 ## Dati salvati con la traccia
 
