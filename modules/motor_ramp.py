@@ -26,3 +26,56 @@ class MotorRamp:
         if fraction == 1.0:
             self.cancel()
         return outputs
+
+
+class TeleopMotorRamp:
+    """Keep the persistent motor command and the held steering correction independent."""
+
+    def __init__(self):
+        self.base = MotorRamp(duration_s=0.5, delay_s=0.15)
+        self.turn_ramp = MotorRamp()
+        self.cancel()
+
+    @property
+    def pending(self):
+        return self.base.target is not None
+
+    def retarget(self, target, now):
+        self.base.retarget(self.base_output, target, now)
+
+    def set_turn(self, direction, now):
+        if direction != self.turn:
+            self.turn_ramp.duration_s = 0.5 if direction else 0.1
+            self.turn_ramp.retarget((self.turn_output,), (5 * direction,), now)
+            self.turn = direction
+        self.turn_expires = now + 0.35 if direction else 0
+
+    def refresh_turn(self, direction, now):
+        if direction and direction == self.turn and now < self.turn_expires:
+            self.turn_expires = now + 0.35
+
+    def cancel(self):
+        self.base.cancel()
+        self.turn_ramp.cancel()
+        self.base_output = (0, 0)
+        self.turn_output = 0
+        self.turn = 0
+        self.turn_expires = 0
+
+    def output(self, now):
+        if self.turn and now >= self.turn_expires:
+            self.set_turn(0, now)
+        self.base_output = self.base.output(now) or self.base_output
+        (self.turn_output,) = self.turn_ramp.output(now) or (self.turn_output,)
+        left, right = self.base_output
+        return (self._apply_turn(left, self.turn_output),
+                self._apply_turn(right, -self.turn_output))
+
+    @staticmethod
+    def _apply_turn(base, correction):
+        # A steering correction may slow a side to zero, but never start or reverse it.
+        if base > 0:
+            return max(0, min(100, base + correction))
+        if base < 0:
+            return min(0, max(-100, base + correction))
+        return 0

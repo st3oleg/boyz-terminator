@@ -59,7 +59,7 @@ Classificazione qualitativa: **Critica** significa che può consentire il movime
 
 ## Interfaccia tastiera e controlli rapidi
 
-In `static/autopilota.html`, i comandi WASD e frecce sono ignorati quando il focus è in un campo `input`, `textarea`, `select` o in un elemento modificabile. Questo permette di scrivere il nome del filare in **Registra traccia filare** senza inviare comandi ai motori. Per guidare da tastiera, il focus deve essere fuori dai controlli di testo.
+In `static/autopilota.html`, i comandi di guida da tastiera sono ignorati quando il focus è in un campo `input`, `textarea`, `select` o in un elemento modificabile. Questo permette di scrivere il nome del filare in **Registra traccia filare**. Il browser invia i gradini di **W/S** e **Q/E** tramite `motor_step` e la pressione e il rilascio di **A/D** tramite `motor_turn`. Il Rover applica la correzione dolce al comando di base e la annulla se scade la conferma periodica. [Comandi di guida manuale](../README_boyz-terminator-main.md#guida-manuale-in-autopilota)
 
 Il pulsante **E-STOP** nell'angolo inferiore richiama `triggerStop()`, la stessa funzione del pulsante **STOP** sul tastierino. Entrambi sono stop software via WebSocket, non arresti di emergenza indipendenti.
 

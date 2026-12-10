@@ -1,6 +1,6 @@
 import unittest
 
-from modules.motor_ramp import MotorRamp
+from modules.motor_ramp import MotorRamp, TeleopMotorRamp
 
 
 class MotorRampTest(unittest.TestCase):
@@ -40,3 +40,56 @@ class MotorRampTest(unittest.TestCase):
         ramp.retarget((0, 0), (50, 50), 10.0)
         ramp.retarget(ramp.output(10.5), (50, 50), 10.5)
         self.assertEqual(ramp.output(11.0), (50, 50))
+
+
+class TeleopMotorRampTest(unittest.TestCase):
+    def setUp(self):
+        self.ramp = TeleopMotorRamp()
+        self.ramp.retarget((40, 40), 0.0)
+
+    def test_base_waits_150_ms_then_ramps_for_500_ms(self):
+        self.assertEqual(self.ramp.output(0.149), (0, 0))
+        self.assertEqual(self.ramp.output(0.40), (20, 20))
+        self.assertEqual(self.ramp.output(0.65), (40, 40))
+
+    def test_right_turn_builds_over_500_ms_and_releases_in_100_ms(self):
+        self.ramp.output(1.0)
+        self.ramp.set_turn(1, 1.0)
+        for step in range(1, 6):
+            now = 1.0 + step / 10
+            self.ramp.refresh_turn(1, now)
+            self.assertEqual(self.ramp.output(now), (40 + step, 40 - step))
+        self.ramp.set_turn(0, 1.5)
+        self.assertEqual(self.ramp.output(1.54), (43, 37))
+        self.assertEqual(self.ramp.output(1.6), (40, 40))
+
+    def test_steering_returns_to_new_gradino_changed_while_holding(self):
+        self.ramp.output(1.0)
+        self.ramp.set_turn(-1, 1.0)
+        self.ramp.refresh_turn(-1, 1.25)
+        self.assertEqual(self.ramp.output(1.5), (35, 45))
+        self.ramp.refresh_turn(-1, 1.5)
+        self.ramp.retarget((50, 30), 1.5)
+        self.ramp.set_turn(0, 1.5)
+        self.assertEqual(self.ramp.output(1.60), (40, 40))
+        self.assertEqual(self.ramp.output(2.15), (50, 30))
+
+    def test_lost_hold_expires_and_late_keepalive_cannot_restore_it(self):
+        self.ramp.output(1.0)
+        self.ramp.set_turn(1, 1.0)
+        self.assertEqual(self.ramp.output(1.3), (43, 37))
+        self.ramp.refresh_turn(1, 1.36)
+        self.ramp.output(1.36)
+        self.ramp.refresh_turn(1, 1.40)
+        self.assertEqual(self.ramp.output(1.46), (40, 40))
+
+    def test_steering_leaves_a_stationary_side_stopped_and_cancel_clears_all(self):
+        self.ramp.cancel()
+        self.ramp.retarget((0, 100), 0.0)
+        self.ramp.output(1.0)
+        self.ramp.set_turn(1, 1.0)
+        self.ramp.refresh_turn(1, 1.25)
+        self.assertEqual(self.ramp.output(1.5), (0, 95))
+        self.ramp.cancel()
+        self.ramp.refresh_turn(1, 1.55)
+        self.assertEqual(self.ramp.output(2.0), (0, 0))

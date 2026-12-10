@@ -76,6 +76,18 @@ Apri `/scatter_analysis.html` sul Rover. Con il veicolo fermo, premi **Avvia** e
 
 CEP e 2DRMS descrivono la dispersione dei punti rispetto al centro della serie. Per una prova in FIX, avvia la raccolta quando il ricevitore mostra FIX e verifica che lo stato rimanga stabile. Il grafico Base richiede fix con timestamp e resta vuoto se il Rover riceve solo la posizione di riferimento.
 
+## Guida manuale in Autopilota
+
+| Comando | Effetto |
+|---|---|
+| **W/S** o **↑/↓** | Cambia il gradino di entrambi i motori. |
+| **Q/E** o **←/→** | Cambia il gradino in direzioni opposte tra sinistra e destra per curvare. Il gradino resta impostato al rilascio. |
+| **A/D** tenuti premuti | Aggiunge una curva dolce al comando corrente. Con **D** la correzione sale in 0,5 s fino a +5 punti PWM a sinistra e −5 a destra. **A** fa l'opposto. Il rilascio azzera la correzione in 0,1 s. |
+| **1/2** | Aumenta il gradino del singolo motore sinistro o destro. |
+| **Spazio** o **STOP** | Interrompe le rampe e arresta la trazione al ricevimento del comando. |
+
+Per i gradini, il Rover aspetta 0,15 s dall'ultimo cambio di richiesta e raggiunge il bersaglio in 0,5 s. La correzione dolce parte subito e non avvia né inverte un singolo lato. In **Riproduzione**, la guida manuale conserva WASD a gradini e usa gli stessi tempi di attesa e rampa.
+
 ## Trim e curva di calibrazione motori
 
 Il cursore **Trim differenziale** corregge una deriva costante: un valore positivo aumenta il comando del motore destro e riduce quello sinistro; un valore negativo fa l'opposto. È una correzione relativa: per esempio, a `40%` nominale e trim `+5%`, il driver riceve circa `38%` a sinistra e `42%` a destra. La media resta circa uguale. Il trim è applicato prima del driver, salvato in `motor_calibration.json` e limitato a ±20%. Sul front end restano visibili i comandi nominali (a passi del 10%); la traccia registra anche trim, percentuali inviate al driver e PWM effettivi.
