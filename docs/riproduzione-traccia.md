@@ -41,7 +41,7 @@ L'aggiornamento del 5 dicembre aggiunge nuove soglie di velocità, conferma temp
 | Guida | Velocità calcolata fra FIX | Distanza tra due FIX divisa per l'intervallo. Rallentamento oltre **1,20 m/s** e soglia di stop **1,50 m/s**. | Mostra un avviso, riduce il comando e mette a zero oltre soglia in attesa di conferma. Il messaggio mostra anche RMC, ultimo PWM e durata dell'intervallo. |
 | Guida | Velocità GNSS RMC | Lettura usata entro **1,5 s**. Rallentamento oltre **1,50 m/s** e soglia di stop **2,00 m/s**. Una velocità negativa attiva il neutro cautelativo. | Applica un secondo limite indipendente. Se entrambi richiedono un rallentamento, prevale il comando più restrittivo. |
 | Raccordo e traccia | Errore laterale | Soglie configurabili fino a **1 m** nei raccordi e sulla traccia. | Mette a zero quando supera la soglia attiva. Dopo più di **1 s** e un nuovo FIX che conferma l'errore durante la percorrenza della traccia, avvia il riaggancio automatico. |
-| Guida | Bersaglio | Look-ahead di **1 m** lungo il percorso. In prossimità della fine del tratto il bersaglio è l’ultimo punto disponibile. | Se la rotazione non è disponibile, blocca la marcia verso un bersaglio dietro al Rover. |
+| Guida | Bersaglio | Look-ahead da **0,50 a 3,00 m** sulla traccia, con **1,00 m** come valore predefinito e sul raccordo. In prossimità della fine del tratto il bersaglio è l’ultimo punto disponibile. | Se la rotazione non è disponibile, blocca la marcia verso un bersaglio dietro al Rover. |
 | Ingresso con bussola | Arresto e allineamento | Distanza dal punto d’ingresso entro la più restrittiva fra **0,50 m** e la tolleranza laterale su traccia. Errore rispetto alla tangente entro **20°**. A motori a zero serve un nuovo FIX e velocità tra FIX, e RMC se disponibile, al massimo **0,10 m/s**. | Con prua fuori tolleranza ruota sul posto e ricontrolla la posa ferma prima della marcia. Se il punto è stato superato, tenta un nuovo raccordo in avanti dalla posa ferma. |
 | Rotazione sul posto | Geometria e profilo | Per le ruote in versi opposti servono entrambe le curve di retromarcia. In guida web, quando disponibile, inizia da **45°** di errore e finisce entro **20°**. Traslazione massima configurabile fino a **0,75 m** e riserva di **0,75 m** oltre al margine geofence. | Impedisce una rotazione senza profilo o senza spazio. Se il telaio supera il limite di traslazione, interrompe la manovra. |
 | Rotazione | Coerenza e durata | Parte da **40% PWM** su ogni ruota attiva. Se la bussola rileva meno di **5°** nella direzione richiesta per **3 s**, prova i gradini **50%, 60%, 70%** senza superare il limite del profilo. La rampa resta attiva sopra il 40%. Durata massima **15 s**. | Ferma l’allineamento all’ingresso se manca progresso al gradino massimo, scade il tempo o la rotazione oltrepassa la tangente fuori tolleranza. I controlli di arresto restano attivi per tutta la manovra. |
@@ -109,7 +109,7 @@ Il tempo di corsa disponibile cresce con la lunghezza della traccia, la lunghezz
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
-Durante la riproduzione dall'HP il look-ahead è fisso a **1 m** per ogni angolazione, sul raccordo e lungo la traccia. I set salvati con i tre valori precedenti mantengono gli altri parametri. Il Rover usa il punto a un metro lungo il percorso nell'ordine dei campioni. La rotazione all’ingresso segue la tangente del ramo scelto. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
+Durante la riproduzione dall'HP, la prima riga dei **Parametri di prova** imposta il look-ahead sulla traccia tra **0,50 e 3,00 m**, con **1,00 m** come valore predefinito. Il Rover usa la stessa distanza per ogni angolazione, seguendo l'ordine dei campioni. Nei set precedenti usa il valore nominale `lookahead_m`. Sul raccordo il look-ahead resta **1,00 m** e la rotazione all’ingresso segue la tangente del ramo scelto. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
 
 Sulla traccia, la riproduzione web moltiplica la curvatura Pure Pursuit per il **guadagno sterzo** prima di convertirla nelle velocità delle due ruote. Il valore predefinito è **10×** e la tabella accetta valori da **0× a 100×**. A **0×** il controllore azzera la correzione Pure Pursuit. Con guadagni elevati si raggiunge prima il limite di curvatura in marcia avanti. Restano applicati quel limite, le capacità misurate delle ruote, il limite PWM e la rampa del profilo.
 
@@ -135,7 +135,7 @@ I client HP precedenti usano la registrazione di bordo. Nell'installazione stand
 
 ## Prestazioni sull'anello `giro2 IF` del 9 dicembre 2026
 
-Le registrazioni dall'HP usano la missione salvata `giro2_IF_4d0fa828.json` di **40,61 m**. Il look-ahead è di **1,00 m**, il limite della velocità comandata di **0,50 m/s** e il limite di scostamento su traccia di **1,00 m**. Nei sei JSONL disponibili, gli altri parametri confermati coincidono. Le etichette dei file `x1.0` e `x1.6` non rispecchiano il guadagno confermato dal Rover, che in entrambi i casi è **1,2×**.
+Le registrazioni dall'HP usano la missione salvata `giro2_IF_4d0fa828.json` di **40,61 m**. Il look-ahead è di **1,00 m**, il limite della velocità comandata di **0,50 m/s** e il limite di scostamento su traccia di **1,00 m**. Nei sette JSONL disponibili, gli altri parametri confermati coincidono. Le etichette dei file `x1.0` e `x1.6` non rispecchiano il guadagno confermato dal Rover, che in entrambi i casi è **1,2×**.
 
 Lo scostamento è la distanza più breve dal tratto di riferimento vicino all'avanzamento del Rover. Per media, mediana, 95° percentile e massimo si conta una volta ogni FIX valido in fase `traccia`. L'area è l'integrale approssimato dello scostamento assoluto lungo la missione. La copertura riporta i metri per cui si dispone di dati integrabili. Gli scostamenti dai due lati si sommano. Le rotazioni e i riagganci vengono contati a parte.
 
@@ -148,8 +148,9 @@ Lo scostamento è la distanza più breve dal tratto di riferimento vicino all'av
 | 15:25:00 | 0,8× | 235 | 19,3 cm | 16,3 cm | 47,9 cm | 71,5 cm | 33,8 cm | 12 | 78,6 s | 0 |
 | 15:32:12 | 2,6× | 214 | 18,3 cm | 12,0 cm | 51,8 cm | 59,3 cm | 36,9 cm | 4 | 15,5 s | 0 |
 | 15:37:31 | 10× | 532 | 4,9 cm | 3,7 cm | 13,5 cm | 23,1 cm | 5,5 cm | 10 | 80,8 s | 2 |
+| 16:12:10, due segmenti | 20× | 690 | 5,3 cm | 3,4 cm | 16,1 cm | 29,0 cm | 8,3 cm | 6 | 51,3 s | 1 |
 
-Il primo JSONL delle 14:35 non era disponibile al momento del ricalcolo dei tempi. I sei export disponibili hanno orari distinti e nessun FIX condiviso fra le prove. Tutti terminano con **Arresto operatore**.
+Il primo JSONL delle 14:35 non era disponibile al momento del ricalcolo dei tempi. I sette export disponibili hanno orari distinti e nessun FIX condiviso fra le prove. L'export a **20×** contiene due segmenti. Il primo termina al limite di durata della rotazione (**15,1 s** con limite di **15 s**), il secondo termina con **Arresto operatore**, come gli altri export.
 
 ### Aree e velocità per giro
 
@@ -169,13 +170,19 @@ La velocità media di avanzamento è la distanza lungo la missione divisa per il
 | 10× | 2 | 2,74 m² | 40,49 m, parziale | 138,9 s, stimato | 0,292 m/s |
 | 10× | 3 | 1,78 m² | 40,29 m, parziale | 165,0 s | 0,246 m/s |
 | 10× | 4 | 2,10 m² | 40,50 m, parziale | 128,9 s | 0,315 m/s |
+| 20× | 2 | 1,89 m² | 40,34 m, parziale | — | — |
+| 20× | 3 | 1,96 m² | 39,87 m, parziale | — | — |
+| 20× | 4 | 1,90 m² | 40,61 m | 122,1 s | 0,333 m/s |
+| 20× | 5 | 1,46 m² | 40,61 m | 120,7 s | 0,336 m/s |
+| 20× | 6 | 1,93 m² | 40,61 m | 117,3 s | 0,346 m/s |
 
-Nel primo giro a 10× la traccia utile parte dal metro **0,17**. Il confine con il secondo giro è stimato dal progresso registrato durante un riaggancio che supera lo zero. I giri 3 e 4 hanno entrambi i passaggi cronometrabili, con lacune nell'area calcolata.
+Nel primo giro a 10× la traccia utile parte dal metro **0,17**. Il confine con il secondo giro è stimato dal progresso registrato durante un riaggancio che supera lo zero. I giri 3 e 4 hanno entrambi i passaggi cronometrabili, con lacune nell'area calcolata. A 20×, i giri 2 e 3 hanno copertura parziale a cavallo dell'arresto e della ripresa. Per la velocità si usano solo passaggi registrati nello stesso segmento.
 
 ### Risultato e verifica successiva
 
 - **1,8×** ha ridotto a circa **4,4 m²** l'area dei due giri completi e ha concluso la prova senza riagganci automatici. A **2,6×** sono aumentati la mediana, il picco e l'errore nel tratto 15–23 m.
 - **10×**, scelto come valore predefinito dopo la prova, ha seguito la linea più da vicino in marcia, con **3,7 cm** di mediana. Escludendo un metro di avanzamento prima e dopo ciascuna rotazione, restano **482 FIX**, con una mediana di **3,7 cm** e un massimo geometrico di **22,9 cm**. La precisione in marcia coesiste con due riagganci alla chiusura dell'anello. Il giro più lento cronometrato è durato **165 s**.
+- **20×** ha completato tre giri dopo la ripresa, con **1,46–1,93 m²** di area e **0,333–0,346 m/s** di velocità media di avanzamento. Rispetto a 10× la mediana migliora di **3 mm**, mentre crescono l'errore medio, il 95° percentile e il massimo. Il picco di **29,0 cm** si trova al metro **34,91** del primo giro. L'arresto per durata della rotazione distingue questa prova dai risultati a 10×.
 - Le rotazioni vicino a fine giro si osservano già a **1,8×** e **2,6×**. A **10×** si ripetono attorno al metro **39,45**, dove la traccia salvata contiene segmenti molto corti con bruschi cambi di direzione. La verifica successiva può confrontare la stessa prova con una chiusura raccordata, validata dentro il geofence, e lo stesso guadagno. Il confronto attuale riguarda un solo anello, con punti di avvio e numeri di giri diversi.
 - Nei FIX a **10×**, i tre scostamenti geometrici maggiori in fase traccia sono **23,14 cm** al metro **0,20** del giro **4**, **22,93 cm** al metro **35,34** del giro **3** e **21,21 cm** al metro **35,08** del giro **2**. A posa invariata, spostare il bersaglio da **1,00 m** a **1,50 m** avanti lascia sopra i **45°** l'angolo di tutte e quattro le prime rotazioni alla chiusura. Lo riduce invece sotto soglia in due rotazioni successive. Il ricalcolo usa le pose registrate e non simula l'effetto sul moto del Rover.
 

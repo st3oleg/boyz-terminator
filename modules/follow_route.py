@@ -38,7 +38,7 @@ WEB_TRACK_ERROR_M = 1.0
 FAULT_CONFIRM_S = 1.0
 WEB_APPROACH_ERROR_M = 1.0
 SUPERVISED_LOOKAHEAD_M = 1.0
-LOOKAHEAD_FIELDS = ("lookahead_m", "lookahead_45_m", "lookahead_70_m")
+ANGLED_LOOKAHEAD_FIELDS = ("lookahead_45_m", "lookahead_70_m")
 READY_TIMEOUT_S = 120.0
 STRAIGHT_ALIGNMENT_DEG = 45
 PIVOT_MAX_DRIFT_M = 0.75
@@ -94,7 +94,8 @@ def replay_parameter_spec(profile, *, extended=True, supervised=False):
         "pivot_seconds": (JOIN_TURN_MAX_SECONDS, 3.0, JOIN_TURN_MAX_SECONDS),
     }
     if supervised:
-        fields.update(dict.fromkeys(LOOKAHEAD_FIELDS, (SUPERVISED_LOOKAHEAD_M,) * 3))
+        fields["lookahead_m"] = (SUPERVISED_LOOKAHEAD_M, WEB_MIN_LOOKAHEAD_M, WEB_LOOKAHEAD_M)
+        fields.update(dict.fromkeys(ANGLED_LOOKAHEAD_FIELDS, (SUPERVISED_LOOKAHEAD_M,) * 3))
     if extended:
         fields.update({
             "pwm_min_pct": (pwm_min, pwm_min, pwm_max),
@@ -115,13 +116,15 @@ def replay_parameters(profile, overrides, *, supervised=False):
         raise ValueError("Set di prova non valido")
     values = {key: limits["default"] for key, limits in spec.items()}
     for key, value in overrides.items():
-        if supervised and key in LOOKAHEAD_FIELDS:
-            continue  # Older presets supplied three editable look-ahead values.
+        if supervised and key in ANGLED_LOOKAHEAD_FIELDS:
+            continue  # Older presets supplied separate look-ahead values for curves.
         limits = spec[key]
         if type(value) not in (int, float) or not limits["min"] <= value <= limits["max"]:
             raise ValueError(f"Parametro {key} fuori dai limiti del Rover")
         values[key] = value
-    if not values["lookahead_70_m"] <= values["lookahead_45_m"] <= values["lookahead_m"]:
+    if supervised:
+        values.update(dict.fromkeys(ANGLED_LOOKAHEAD_FIELDS, values["lookahead_m"]))
+    elif not values["lookahead_70_m"] <= values["lookahead_45_m"] <= values["lookahead_m"]:
         raise ValueError("Le tre distanze di look-ahead devono diminuire da 20° a 70°")
     if not values["cruise_mps"] < values["max_speed_mps"]:
         raise ValueError("La crociera deve essere inferiore alla velocità massima del set")
@@ -397,6 +400,7 @@ class RoverFollower:
             raise ValueError("Trazione non abilitata: arresto fisico da verificare")
         self.route = route
         self.mission_route = route
+        self.supervised = supervised
         self.parameters = replay_parameters(profile, {} if parameters is None else parameters, supervised=supervised)
         self.sensor_limits = {key: self.parameters[key] for key in ("fix_max_age_s", "rtcm_max_age_s")}
         self.approach_reference = approach_reference
@@ -556,8 +560,7 @@ class RoverFollower:
                 )
                 self._set_entry(self.join_progress_m)
                 if connector is not None:
-                    self._set_approach(*connector)
-                    self.route.controller = PurePursuitController(SUPERVISED_LOOKAHEAD_M)
+                    self._set_approach(*connector, fixed_lookahead=True)
             elif self.resume_from_m is not None:
                 progress, length, path = resume_entry(
                     self.ordered, self.resume_from_m, pose, departure_heading,
@@ -596,11 +599,13 @@ class RoverFollower:
         self.yaw_offset = offset
         return result
 
-    def _set_approach(self, length, path):
+    def _set_approach(self, length, path, *, fixed_lookahead=False):
         self.run_seconds += 20 + 1.25 * length / self.cruise
         self.route = copy(self.mission_route)
         self.route.path = path
         self.route.length_m = length
+        if self.supervised or fixed_lookahead:
+            self.route.controller = PurePursuitController(SUPERVISED_LOOKAHEAD_M)
         self.approaching = True
 
     def _set_entry(self, progress):
@@ -853,8 +858,7 @@ class RoverFollower:
         self.route = self.mission_route
         self.approaching = False
         if connector is not None:
-            self._set_approach(*connector)
-            self.route.controller = PurePursuitController(SUPERVISED_LOOKAHEAD_M)
+            self._set_approach(*connector, fixed_lookahead=True)
         self.progress_pose, self.progress_at = pose, tick
         self.heading_fix = gps.copy()
         self.fix_direction = None

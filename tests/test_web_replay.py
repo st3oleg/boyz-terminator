@@ -300,8 +300,8 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         try:
             ready = await self.session.socket.until("ready")
             accepted = ready["validation"]["parameters"]
-            self.assertEqual({key: accepted[key] for key in parameters}, {**parameters, "lookahead_m": 1.0})
-            self.assertEqual(accepted["lookahead_70_m"], 1.0)
+            self.assertEqual({key: accepted[key] for key in parameters}, {**parameters, "lookahead_45_m": 1.5})
+            self.assertEqual(accepted["lookahead_70_m"], 1.5)
             self.assertEqual(ready["validation"]["guidance"]["lookahead_m"], 1.0)
             self.assertEqual(ready["checks"]["rtk"]["max"], 0.5)
             self.assertEqual(ready["checks"]["rtcm"]["max"], 1.0)
@@ -322,6 +322,10 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         capability = parameter_capability(self.replay.profile_path)
         self.assertEqual(set(capability["additional_fields"]), set(limits))
         self.assertTrue(set(capability["fields"]).isdisjoint(limits))
+        self.assertEqual(capability["fields"]["lookahead_m"], {"default": 1.0, "min": 0.5, "max": 3.0})
+        for value in (0.49, 3.01):
+            with self.subTest(lookahead_m=value), self.assertRaisesRegex(ValueError, "lookahead_m"):
+                replay_parameters(profile, {"lookahead_m": value}, supervised=True)
 
     async def test_trial_compass_age_limit_blocks_an_otherwise_valid_pose(self):
         gps, _, rtcm, now = self.snapshot()
@@ -377,12 +381,14 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                 gps, _, rtcm, now = self.snapshot()
                 gps["lon"] = self.longitude_at(7.0)
                 reference = (90 - departure, {**gps, "fix_timestamp": gps["last_update"]})
-                follower = build_follower(self.session.replay_input, reference, self.replay.profile_path,
+                data = {**self.session.replay_input, "parameters": {"lookahead_m": 1.5}}
+                follower = build_follower(data, reference, self.replay.profile_path,
                                           self.replay.fence_path, use_compass=True, join_nearby=True)
                 def sample(heading, time):
                     return {"source": "WT9011DCL", "heading_deg": heading, "last_update": time}
                 follower.align(gps, sample(departure, now), rtcm, now)
                 self.assertTrue(follower.approaching)
+                self.assertEqual(follower.route.controller.lookahead_m, 1.0)
                 self.assertGreaterEqual(follower.join_progress_m, 6.99)
                 near = {**gps, "lat": self.latitude, "lon": self.longitude_at(follower.join_progress_m),
                         "last_update": now + 0.2}
@@ -406,7 +412,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(step(1.4, 90)[0], (0, 0))
                 command, plan = step(1.6, 90)
                 self.assertEqual(plan["phase"], "traccia")
-                self.assertEqual(plan["lookahead_m"], 1.0)
+                self.assertEqual(plan["lookahead_m"], 1.5)
                 self.assertTrue(all(pct > 0 for pct in command))
 
     def test_overshooting_the_connector_stops_and_replans_a_forward_entry(self):
