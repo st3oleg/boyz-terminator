@@ -508,8 +508,9 @@ class ActuationTests(unittest.TestCase):
                 self.assertEqual(plan["recovery"], "forward_rejoin_wait")
                 if lose_fix:
                     self.assertEqual(follower.step(*snapshot(2, "FLOAT"), 2, 0.2)[0], (0, 0))
-                    with self.assertRaisesRegex(RouteStop, "RTK FIX assente"):
-                        follower.step(*snapshot(3.2, "FLOAT"), 3.2, 0.2)
+                    self.assertEqual(follower.step(*snapshot(3.2, "FLOAT"), 3.2, 0.2)[0], (0, 0))
+                    with self.assertRaisesRegex(RouteStop, "RTK FIX assente.*60 s"):
+                        follower.step(*snapshot(62, "FLOAT"), 62, 0.2)
                 else:
                     command, plan = follower.step(*snapshot(2), 2, 0.2)
                     self.assertEqual(command, (0, 0))
@@ -802,7 +803,6 @@ class ActuationTests(unittest.TestCase):
         rtcm = {"connected": True, "age_seconds": 0.1}
         for issue, reason in [
                 ({"speed_kmh": 30}, "Velocita GNSS oltre il limite"),
-                ({"rtk_status": "FLOAT"}, "RTK FIX assente"),
                 ({"lat": ORIGIN_LAT + math.degrees(1.1 / EARTH_RADIUS_M)}, "Errore laterale oltre 1 m")]:
             with self.subTest(reason=reason):
                 follower = RoverFollower(RouteReplay(mission(), fence()), profile, adaptive=True,
@@ -816,6 +816,37 @@ class ActuationTests(unittest.TestCase):
                 self.assertEqual(apply(1)[0], (0, 0))
                 with self.assertRaisesRegex(RouteStop, reason):
                     apply(1.01)
+
+    def test_rtk_recovery_requires_five_seconds_at_zero_and_two_fresh_fixes_within_a_minute(self):
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        for return_at, resume_at in ((2, 6), (58, 59), (60.5, None)):
+            with self.subTest(return_at=return_at):
+                follower = RoverFollower(RouteReplay(mission(), fence()), self.profile, adaptive=True,
+                                          confirm_faults=True)
+                follower.align(gps, {"yaw": 0, "last_update": 100}, rtcm, 100)
+
+                def drive(tick, *, status="FIX", sample_at=None, corrections=rtcm):
+                    now = 100 + tick
+                    fix = {**gps, "rtk_status": status,
+                           "last_update": now if sample_at is None else 100 + sample_at}
+                    return follower.step(fix, {"yaw": 0, "last_update": now}, corrections, now, tick, 0.2)
+
+                self.assertGreater(drive(0)[0][0], 0)
+                self.assertEqual(drive(1, status="FLOAT")[0], (0, 0))
+                self.assertEqual(drive(return_at, sample_at=0)[0], (0, 0))
+                self.assertEqual(drive(return_at + 0.1)[0], (0, 0))
+                if resume_at is None:
+                    with self.assertRaisesRegex(RouteStop, "Ripresa RTK scaduta dopo 60 s"):
+                        drive(61)
+                else:
+                    if return_at < 5:
+                        self.assertEqual(drive(5.9)[0], (0, 0))
+                    self.assertEqual(drive(resume_at, corrections={**rtcm, "connected": False})[0], (0, 0))
+                    if return_at > 5:
+                        self.assertEqual(drive(resume_at + 0.1, sample_at=return_at + 0.1)[0], (0, 0))
+                    self.assertGreater(drive(resume_at + 0.2)[0][0], 0)
+                    self.assertIsNone(follower.rtk_wait_since)
 
     def test_web_allows_one_second_control_gap_without_increasing_motor_ramp_step(self):
         follower = RoverFollower(RouteReplay(mission(), fence()), self.profile, adaptive=True)

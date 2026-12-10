@@ -36,6 +36,8 @@ WEB_STEERING_GAIN = 10.0
 MAX_MOTOR_RAMP_INTERVAL_S = 0.5
 WEB_TRACK_ERROR_M = 1.0
 FAULT_CONFIRM_S = 1.0
+RTK_SETTLE_S = 5.0
+RTK_RECOVERY_TIMEOUT_S = 60.0
 WEB_APPROACH_ERROR_M = 1.0
 SUPERVISED_LOOKAHEAD_M = 1.0
 ANGLED_LOOKAHEAD_FIELDS = ("lookahead_45_m", "lookahead_70_m")
@@ -423,6 +425,7 @@ class RoverFollower:
         self.adaptive = adaptive
         self.confirm_faults = confirm_faults
         self.pending_fault = None
+        self.rtk_wait_since = None
         self.speed_faults = {}
         self.pivot_start = None
         self.pivot_target = None
@@ -884,17 +887,36 @@ class RoverFollower:
         if self.confirm_faults or self.align_connectors:
             checks = sensor_checks(gps.get("rtk_status"), sample_age(now, gps.get("last_update")),
                                    rtcm.get("connected"), rtcm.get("age_seconds"), None, **self.sensor_limits)
+            checks.pop("imu")
+            if self.confirm_faults:
+                rtk = checks["rtk"]
+                if self.rtk_wait_since is not None and tick - self.rtk_wait_since >= RTK_RECOVERY_TIMEOUT_S:
+                    detail = rtk["detail"] if not rtk["ok"] else "Posa ferma non confermata"
+                    raise RouteStop(f"{detail}. Ripresa RTK scaduta dopo {RTK_RECOVERY_TIMEOUT_S:g} s",
+                                    checks=checks)
+                if not rtk["ok"]:
+                    if self.rtk_wait_since is None:
+                        self.rtk_wait_since = tick
+                    # Measure stationarity with fixes acquired after the outage.
+                    self.last_fix = self.fix_speed = self.fix_interval = None
+                    self.speed_faults.clear()
+                    return self._hold_for_rtk(tick, rtk["detail"], checks)
             for key in ("rtk", "rtcm"):
                 if not checks[key]["ok"]:
-                    raise RouteStop(checks[key]["detail"], checks={
-                        name: checks[name] for name in ("rtk", "rtcm")
-                    }, confirmation=key)
+                    raise RouteStop(checks[key]["detail"], checks=checks, confirmation=key)
             if not all(type(value) in (float, int) and abs(value) <= bound
                        for value, bound in ((gps.get("lat"), 90), (gps.get("lon"), 180))):
                 raise RouteStop("Posizione GNSS non valida", confirmation="rtk")
             if self.use_compass:
                 self._compass_yaw(imu, now)
             speeds = self._check_speed(gps, self._position(gps), now, tick=tick)
+            if self.rtk_wait_since is not None:
+                ground_speed, fix_speed = speeds
+                stationary = (fix_speed is not None and fix_speed <= TRACTION_BOOST_STILL_MPS
+                              and (ground_speed is None or ground_speed <= TRACTION_BOOST_STILL_MPS))
+                if tick - self.rtk_wait_since < RTK_SETTLE_S or not stationary:
+                    return self._hold_for_rtk(tick, "RTK FIX tornato. Attesa della posa ferma", checks)
+                self.rtk_wait_since = None
         if self.pending_rejoin is not None:
             return self._plan_rejoin(gps, imu, now, tick, speeds)
         if self.entry_progress is not None and (not self.approaching or self._reached_connector_end(self._position(gps))):
@@ -1062,6 +1084,12 @@ class RoverFollower:
                     ceiling = min(ceiling, self.max_speed * max(0.0, ratio))
                     alerts.append(f"Velocita {name} {measured:.2f} m/s")
         return ceiling, alerts
+
+    def _hold_for_rtk(self, tick, detail, checks):
+        self.previous = (0, 0)
+        self.progress_at = tick
+        self.traction_boost_started = None
+        return self.previous, {"alert": detail, "paused": True, "checks": checks}
 
     def _check_speed(self, gps, pose, now, *, tick=None):
         ground_speed = None
