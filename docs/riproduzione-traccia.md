@@ -109,7 +109,9 @@ Il tempo di corsa disponibile cresce con la lunghezza della traccia, la lunghezz
 
 Per una traccia con arrivo a meno di 2 m dalla partenza, il controllore web segue l'avanzamento nell'ordine dei campioni. Dichiara la meta raggiunta quando il Rover si avvicina all'arrivo nell'ultimo tratto. In curva può ridurre la velocità di entrambe le ruote per rispettare il profilo PWM misurato.
 
-Durante la riproduzione dall'HP, la prima riga dei **Parametri di prova** imposta il look-ahead sulla traccia tra **0,50 e 3,00 m**, con **1,00 m** come valore predefinito. Il Rover usa la stessa distanza per ogni angolazione, seguendo l'ordine dei campioni. Nei set precedenti usa il valore nominale `lookahead_m`. Sul raccordo il look-ahead resta **1,00 m** e la rotazione all’ingresso segue la tangente del ramo scelto. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
+Durante la riproduzione dall'HP, la prima riga dei **Parametri di prova** imposta il look-ahead sulla traccia tra **0,50 e 3,00 m**, con **1,00 m** come valore predefinito. Il Rover interpola cinque punti, distanziati di **0,15 m** lungo la traccia e centrati sul look-ahead. Calcola il bersaglio con i pesi **1–2–3–2–1**. Sull'anello la finestra attraversa il punto zero. Su una traccia aperta la finestra si restringe presso la meta. Se il bersaglio medio è oltre il margine del geofence, il Rover usa il punto centrale della traccia.
+
+Nei set precedenti usa il valore nominale `lookahead_m`. Sul raccordo il look-ahead resta **1,00 m** e la rotazione all’ingresso segue la tangente del ramo scelto. I controlli sul bordo del geofence e sui sensori si applicano anche durante il recupero.
 
 Sulla traccia, la riproduzione web moltiplica la curvatura Pure Pursuit per il **guadagno sterzo** prima di convertirla nelle velocità delle due ruote. Il valore predefinito è **10×** e la tabella accetta valori da **0× a 100×**. A **0×** il controllore azzera la correzione Pure Pursuit. Con guadagni elevati si raggiunge prima il limite di curvatura in marcia avanti. Restano applicati quel limite, le capacità misurate delle ruote, il limite PWM e la rampa del profilo.
 

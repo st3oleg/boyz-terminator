@@ -85,10 +85,12 @@ def _inside(point, polygon):
 class OrderedRoute:
     """Track progress on the active branch, including across a closed route's seam."""
 
-    def __init__(self, path, *, cyclic=False, curve_lookahead=(WEB_LOOKAHEAD_AT_45_DEG_M, WEB_MIN_LOOKAHEAD_M)):
+    def __init__(self, path, *, cyclic=False, curve_lookahead=(WEB_LOOKAHEAD_AT_45_DEG_M, WEB_MIN_LOOKAHEAD_M),
+                 accept_averaged_target=None):
         self.path = path
         self.cyclic = cyclic
         self.curve_lookahead = curve_lookahead
+        self.accept_averaged_target = accept_averaged_target
         self.distances = [0.0]
         for start, end in zip(path, path[1:]):
             self.distances.append(self.distances[-1] + math.dist(start, end))
@@ -151,12 +153,29 @@ class OrderedRoute:
         fraction = (distance - along) / (until - along)
         return tuple(a + (b - a) * fraction for a, b in zip(self.path[index], self.path[index + 1]))
 
+    def _pursuit_target(self, distance):
+        center = self.point_ahead(distance)
+        if self.accept_averaged_target is None:
+            return center
+        step = 0.15
+        if not self.cyclic:
+            # Keep the window centered and converge to the endpoint.
+            step = min(step, (self.remaining(self.progress) - distance) / 2)
+        if step <= 0:
+            return center
+        points = (self.point_ahead(distance - 2 * step), self.point_ahead(distance - step), center,
+                  self.point_ahead(distance + step), self.point_ahead(distance + 2 * step))
+        averaged = tuple(sum(value * weight for value, weight in zip(axis, (1, 2, 3, 2, 1))) / 9
+                         for axis in zip(*points))
+        return averaged if self.accept_averaged_target(averaged) else center
+
     def adaptive_target(self, pose, yaw, nominal):
         def bearing(target):
             direction = math.atan2(target[1] - pose[1], target[0] - pose[0])
             return (math.degrees(direction - yaw) + 180) % 360 - 180
 
-        nominal_bearing = bearing(self.point_ahead(nominal))
+        nominal_target = self._pursuit_target(nominal)
+        nominal_bearing = bearing(nominal_target)
         nominal_error = abs(nominal_bearing)
         middle, minimum = (min(value, nominal) for value in self.curve_lookahead)
         if nominal_error <= 45:
@@ -172,7 +191,7 @@ class OrderedRoute:
                   for index in range(1, math.ceil((nominal - distance) / 0.10) + 1)]
         forward = behind = None
         for probe in shorter + longer:
-            target = self.point_ahead(probe)
+            target = nominal_target if probe == nominal else self._pursuit_target(probe)
             if math.dist(pose, target) <= 0.01:
                 continue
             error = bearing(target)

@@ -80,6 +80,37 @@ class RouteReplayTests(unittest.TestCase):
                 _, distance, _ = track.adaptive_target((0, 0), math.radians(angle), nominal)
                 self.assertAlmostEqual(distance, expected)
 
+    def test_weighted_lookahead_follows_the_configured_center(self):
+        track = OrderedRoute([(0, 0), (1, 0), (1, 3)], curve_lookahead=(1.15, 1.15),
+                             accept_averaged_target=lambda _: True)
+        for center, expected in ((1.0, (0.933333333, 0.066666667)), (1.15, (0.983333333, 0.166666667))):
+            with self.subTest(center=center):
+                target, distance, _ = track.adaptive_target((0, 0), 0, center)
+                self.assertEqual(distance, center)
+                for actual, wanted in zip(target, expected):
+                    self.assertAlmostEqual(actual, wanted)
+
+    def test_weighted_lookahead_wraps_across_the_seam(self):
+        track = OrderedRoute([(0, 0), (2, 0), (2, 2), (0, 2), (0, 0)], cyclic=True,
+                             curve_lookahead=(1, 1), accept_averaged_target=lambda _: True)
+        track.progress = track.length - 1
+        target, _, _ = track.adaptive_target((0, 1), -math.pi / 2, 1)
+        self.assertAlmostEqual(target[0], 0.6 / 9)
+        self.assertAlmostEqual(target[1], 0.6 / 9)
+
+    def test_weighted_lookahead_reaches_an_open_endpoint(self):
+        track = OrderedRoute([(0, 0), (1, 0), (1, 0.2)], curve_lookahead=(1, 1),
+                             accept_averaged_target=lambda _: True)
+        track.progress = 0.2
+        target, _, _ = track.adaptive_target((0.2, 0), 0, 1)
+        self.assertEqual(target, (1, 0.2))
+
+    def test_weighted_lookahead_falls_back_when_average_is_outside_margin(self):
+        track = OrderedRoute([(0, 0), (1, 0), (1, 3)], curve_lookahead=(1, 1),
+                             accept_averaged_target=lambda point: point[0] >= 0.95)
+        target, _, _ = track.adaptive_target((0, 0), 0, 1)
+        self.assertEqual(target, (1, 0))
+
     def test_adaptive_lookahead_uses_forward_point_before_behind_nominal_target(self):
         track = OrderedRoute([(0, 0), (0.6, 0), (-1, 0)])
         target, distance, error = track.adaptive_target((0, 0), 0, 3.0)

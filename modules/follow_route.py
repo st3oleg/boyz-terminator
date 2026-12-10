@@ -521,7 +521,7 @@ class RoverFollower:
         if self.loop or self.adaptive or self.resume_from_m is not None:
             self.ordered = OrderedRoute(self.mission_route.path, cyclic=self.repeat_loop, curve_lookahead=(
                 self.parameters["lookahead_45_m"], self.parameters["lookahead_70_m"],
-            ))
+            ), accept_averaged_target=self._target_within_margin if self.supervised else None)
         start = self.route.path[0]
         pose = self._position(gps)
         distance = math.dist(pose, start)
@@ -598,6 +598,9 @@ class RoverFollower:
             result = self._guidance(gps, imu, rtcm, now, offset)
         self.yaw_offset = offset
         return result
+
+    def _target_within_margin(self, point):
+        return self.mission_route.boundary_clearance(point) >= self.clearance
 
     def _set_approach(self, length, path, *, fixed_lookahead=False):
         self.run_seconds += 20 + 1.25 * length / self.cruise
