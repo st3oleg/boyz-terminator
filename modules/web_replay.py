@@ -140,7 +140,8 @@ def parameter_capability(profile_path):
     # Older HP pages render only the inputs they know and iterate over every legacy field.
     fields = replay_parameter_spec(profile, extended=False, supervised=True)
     additional = {key: value for key, value in replay_parameter_spec(profile, supervised=True).items() if key not in fields}
-    return {"fields": fields, "additional_fields": additional, "fixed_lookahead_m": SUPERVISED_LOOKAHEAD_M, "limits": {
+    return {"fields": fields, "additional_fields": additional, "fixed_lookahead_m": SUPERVISED_LOOKAHEAD_M,
+            "pivot_progress_timeout": True, "limits": {
         "pwm_min": motor.get("min_pct", 0), "pwm_max": motor.get("max_pct", 40),
         "ramp_pct_per_s": motor.get("ramp_pct_per_s", 20), "clearance_m": profile["clearance_m"],
     }}

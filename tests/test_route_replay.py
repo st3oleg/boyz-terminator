@@ -415,8 +415,43 @@ class ActuationTests(unittest.TestCase):
             _, report = follower._pivot_step({}, 90, pose, 0, at, 0.5, 0.5)
             self.assertEqual(report["attempted_pwm"], level)
             self.assertEqual(follower.previous, (-level, level))
-        with self.assertRaisesRegex(RouteStop, "Nessuna rotazione IMU"):
-            follower._pivot_step({}, 90, pose, 0, 12.4, 0.2, 0.5)
+        self.assertEqual(follower._pivot_step({}, 90, pose, 0, 14.9, 0.2, 0.5)[0], (-70, 70))
+        with self.assertRaisesRegex(RouteStop, "Rotazione senza progresso") as stopped:
+            follower._pivot_step({}, 90, pose, 0, 15, 0.2, 0.5)
+        self.assertEqual(stopped.exception.checks["pivot_seconds"]["actual"], 15)
+
+    def pivot_follower(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        return RoverFollower(self.route, json.loads(profile_path.read_text(encoding="utf-8")), adaptive=True)
+
+    def test_slow_pivot_can_continue_past_fifteen_seconds_with_progress(self):
+        follower = self.pivot_follower()
+        pose = (0, 0)
+        follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, pose, 0, 0, 0.2)
+        for at, yaw in ((0.2, 0), (10, 5), (20, 10), (30, 15)):
+            command, _ = follower._pivot_step({}, 90 - yaw, pose, yaw, at, 0.2)
+            self.assertLess(command[0], 0)
+            self.assertGreater(command[1], 0)
+        with self.assertRaisesRegex(RouteStop, "Rotazione senza progresso"):
+            follower._pivot_step({}, 75, pose, 15, 45, 0.2)
+
+    def test_pivot_detects_rollback_from_peak_across_the_angle_wrap(self):
+        follower = self.pivot_follower()
+        pose = (0, 0)
+        follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, pose, 178, 0, 0.2)
+        for at, yaw in ((0.2, -178), (0.4, -179), (0.6, 179)):
+            self.assertLess(follower._pivot_step({}, 90, pose, yaw, at, 0.2)[0][0], 0)
+        with self.assertRaisesRegex(RouteStop, "Rotazione IMU opposta"):
+            follower._pivot_step({}, 90, pose, 177, 0.8, 0.2)
+
+    def test_pivot_overshoot_outside_tolerance_never_reverses(self):
+        follower = self.pivot_follower()
+        pose = (0, 0)
+        follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 30, pose, 0, 0, 0.2)
+        command, _ = follower._pivot_step({}, 25, pose, 5, 0.2, 0.2)
+        self.assertLess(command[0], 0)
+        with self.assertRaisesRegex(RouteStop, "inversione non consentita"):
+            follower._pivot_step({}, -21, pose, 51, 0.4, 0.2)
 
     def test_opposite_rotation_still_stops_without_increasing_pwm(self):
         profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
@@ -431,7 +466,7 @@ class ActuationTests(unittest.TestCase):
         follower = RoverFollower(self.route, self.profile, adaptive=True)
         exceeded_drift = follower.parameters["pivot_drift_m"] + 0.18
         follower._pivot_step({"target": {"x_east_m": 0, "y_north_m": 1}}, 90, (0, 0), 0, 0, 0.2)
-        with self.assertRaisesRegex(RouteStop, "Rotazione oltre i limiti") as stopped:
+        with self.assertRaisesRegex(RouteStop, "Rotazione oltre il limite di spostamento") as stopped:
             follower._pivot_step({}, 90, (exceeded_drift, 0), 0, 3, 0.2)
         self.assertEqual(set(stopped.exception.checks), {"pivot_drift_m"})
         drift = stopped.exception.checks["pivot_drift_m"]
@@ -461,9 +496,8 @@ class ActuationTests(unittest.TestCase):
                 pose = follower._position(gps)
                 drift_limit = follower.parameters["pivot_drift_m"]
                 exceeded_drift = drift_limit + 0.05
-                follower.pivot_start = ((pose[0], pose[1] - exceeded_drift), -1, True)
-                follower.pivot_yaw = (0, -1)
-                follower.pivot_target = (pose[0], pose[1] + 1)
+                target = {"target": {"x_east_m": pose[0], "y_north_m": pose[1] + 1}}
+                follower._pivot_step(target, 90, (pose[0], pose[1] - exceeded_drift), 0, -1, 0.2)
                 follower.previous = (-40, 40)
                 command, plan = follower.step(*snapshot(0), 0, 0.2)
                 self.assertEqual(command, (0, 0))

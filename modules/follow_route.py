@@ -57,7 +57,8 @@ NEARBY_JOIN_STEP_M = 0.5
 NEARBY_JOIN_MAX_LENGTH_M = 10.0
 NEARBY_JOIN_MAX_CURVATURE = 1.0
 JOIN_ALIGNMENT_DEG = 20
-JOIN_TURN_MAX_SECONDS = 15
+PIVOT_NO_PROGRESS_MAX_S = 15
+PIVOT_PROGRESS_DEG = 5
 PIVOT_RECOVERY_STEP_S = 3.0
 PIVOT_RECOVERY_STEP_PCT = 10
 REJOIN_SETTLE_S = 2.0
@@ -91,7 +92,7 @@ def replay_parameter_spec(profile, *, extended=True, supervised=False):
         "max_speed_mps": (speed, min(0.30, speed), speed),
         "cruise_mps": (cruise, min(0.10, cruise), speed),
         "pivot_drift_m": (PIVOT_MAX_DRIFT_M, 0.10, PIVOT_MAX_DRIFT_M),
-        "pivot_seconds": (JOIN_TURN_MAX_SECONDS, 3.0, JOIN_TURN_MAX_SECONDS),
+        "pivot_seconds": (PIVOT_NO_PROGRESS_MAX_S, 3.0, PIVOT_NO_PROGRESS_MAX_S),
     }
     if supervised:
         fields["lookahead_m"] = (SUPERVISED_LOOKAHEAD_M, WEB_MIN_LOOKAHEAD_M, WEB_LOOKAHEAD_M)
@@ -426,7 +427,9 @@ class RoverFollower:
         self.pivot_start = None
         self.pivot_target = None
         self.pivot_yaw = None
+        self.pivot_peak_yaw = None
         self.pivot_pwm = 0
+        self.pivot_pwm_at = None
         self.rejoined_at_m = None
         self.pending_rejoin = None
         self.approaching = False
@@ -798,8 +801,6 @@ class RoverFollower:
             self.previous = (0, 0)
             self.progress_at = tick
             self.traction_boost_started = None
-            if self.pivot_yaw is not None and exc.confirmation != "rotation":
-                self.pivot_yaw = (self.pivot_yaw[0], tick)
             return self.previous, {"alert": str(exc), "paused": True, "checks": exc.checks}
         self.pending_fault = None
         return outcome
@@ -1137,51 +1138,54 @@ class RoverFollower:
         if self.pivot_start is None:
             # Keep the same target and turn direction across the wrap at 180 degrees.
             self.pivot_target = (result["target"]["x_east_m"], result["target"]["y_north_m"])
-            self.pivot_start = (pose, tick, error > 0)
+            self.pivot_start = (pose, error > 0)
             self.pivot_yaw = (yaw, tick)
+            self.pivot_peak_yaw = yaw
             self.pivot_pwm = self.motors.min_pct
+            self.pivot_pwm_at = tick
             self.previous = (0, 0)
             return self.previous, result
-        start_pose, started, left_turn = self.pivot_start
+        start_pose, left_turn = self.pivot_start
+        direction = 1 if left_turn else -1
         last_yaw, last_turn = self.pivot_yaw
-        turn = angle_delta(yaw - last_yaw)
-        if abs(turn) >= 5 and (turn > 0) != left_turn:
+        from_peak = direction * angle_delta(yaw - self.pivot_peak_yaw)
+        if from_peak <= -PIVOT_PROGRESS_DEG:
             raise RouteStop("Rotazione IMU opposta al comando", confirmation="rotation")
+        if from_peak > 0:
+            self.pivot_peak_yaw = yaw
         drift_limit = self.parameters["pivot_drift_m"]
-        duration_limit = self.parameters["pivot_seconds"]
         drift = math.dist(pose, start_pose)
-        duration = tick - started
-        if drift > drift_limit or duration > duration_limit:
-            detail = (f"Rotazione oltre i limiti di spostamento o durata "
-                      f"({drift:.2f}/{drift_limit:.2f} m, {duration:.1f}/{duration_limit:g} s)")
-            failed_checks = {
-                key: {"ok": False, "detail": detail, "actual": actual, "max": limit, "unit": unit}
-                for key, actual, limit, unit in (("pivot_drift_m", drift, drift_limit, "m"),
-                                                  ("pivot_seconds", duration, duration_limit, "s"))
-                if actual > limit
-            }
-            raise RouteStop(detail, checks=failed_checks, confirmation="rotation_rejoin")
+        if drift > drift_limit:
+            detail = f"Rotazione oltre il limite di spostamento ({drift:.2f}/{drift_limit:.2f} m)"
+            raise RouteStop(detail, checks={"pivot_drift_m": {
+                "ok": False, "detail": detail, "actual": drift, "max": drift_limit, "unit": "m",
+            }}, confirmation="rotation_rejoin")
         if abs(error) <= JOIN_ALIGNMENT_DEG:
             self.pivot_start = None
             self.pivot_target = None
             self.progress_pose, self.progress_at = pose, tick
             self.previous = (0, 0)
             return self.previous, result
-        if self.entry_progress is not None and (error > 0) != left_turn:
-            raise RouteStop("Rotazione d’ingresso oltre la tangente", confirmation="rotation_rejoin")
-        if abs(turn) >= 5:
+        if (error > 0) != left_turn:
+            raise RouteStop("Rotazione oltre il bersaglio, inversione non consentita", confirmation="rotation")
+        if direction * angle_delta(yaw - last_yaw) >= PIVOT_PROGRESS_DEG:
+            last_turn = tick
             self.pivot_yaw = (yaw, tick)
-        else:
-            recovery = self.adaptive and self.motors.start_pct >= 40
-            if tick - last_turn > (PIVOT_RECOVERY_STEP_S if recovery else 4):
-                if not recovery or self.pivot_pwm >= self.motors.max_pct:
-                    raise RouteStop("Nessuna rotazione IMU nonostante il comando", confirmation="rotation_rejoin")
-                if not any(self.previous):
-                    raise RouteStop("Soglia di trazione incompatibile con il limite di velocità", confirmation="rotation")
-                self.pivot_pwm = min(self.motors.max_pct, self.pivot_pwm + PIVOT_RECOVERY_STEP_PCT)
-                self.pivot_yaw = (last_yaw, tick)
-                result.update(alert=f"Rotazione lenta. Tentativo al {self.pivot_pwm:g}% PWM.",
-                              recovery="pivot_pwm", attempted_pwm=self.pivot_pwm)
+        stalled_for = tick - last_turn
+        stall_limit = self.parameters["pivot_seconds"]
+        if stalled_for >= stall_limit:
+            detail = f"Rotazione senza progresso ({stalled_for:.1f}/{stall_limit:g} s)"
+            raise RouteStop(detail, checks={"pivot_seconds": {
+                "ok": False, "detail": detail, "actual": stalled_for, "max": stall_limit, "unit": "s",
+            }})
+        if (self.adaptive and self.motors.start_pct >= 40 and self.pivot_pwm < self.motors.max_pct
+                and tick - max(last_turn, self.pivot_pwm_at) >= PIVOT_RECOVERY_STEP_S):
+            if not any(self.previous):
+                raise RouteStop("Soglia di trazione incompatibile con il limite di velocità", confirmation="rotation")
+            self.pivot_pwm = min(self.motors.max_pct, self.pivot_pwm + PIVOT_RECOVERY_STEP_PCT)
+            self.pivot_pwm_at = tick
+            result.update(alert=f"Rotazione lenta. Tentativo al {self.pivot_pwm:g}% PWM.",
+                          recovery="pivot_pwm", attempted_pwm=self.pivot_pwm)
         self.previous = self.motors.pivot(left_turn, elapsed, self.previous, max_center_mps=speed_ceiling,
                                          traction_pct=self.pivot_pwm)
         return self.previous, result
