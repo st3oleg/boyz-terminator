@@ -102,6 +102,7 @@ class PresenceDiagnosticsTest(unittest.TestCase):
         self.assertEqual(session.presence_diagnostics(10.9), {
             "sent": 0, "accepted": 1, "late": 1, "unmatched": 1,
             "last_rtt_ms": 100, "last_valid_age_ms": 900,
+            "reply_timeout_ms": 1500, "hold_timeout_ms": 4000, "recent_requests": [],
         })
         session.reset_presence()
         self.assertIsNone(session.presence_diagnostics(11)["last_valid_age_ms"])
@@ -110,13 +111,30 @@ class PresenceDiagnosticsTest(unittest.TestCase):
         manual = ReplaySession(None)
         automatic = ReplaySession(None)
         manual.challenge = automatic.challenge = ("pulse", 10)
-        manual.accept_hold("pulse", 10.75)
-        automatic.accept_hold("pulse", 10.75, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        manual.accept_hold("pulse", 11.5)
+        automatic.accept_hold("pulse", 11.5, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
         self.assertIsNone(manual.last_hold)
         self.assertEqual(automatic.last_hold, 10)
-        automatic.challenge = ("next", 11)
-        automatic.accept_hold("next", 11.81, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        automatic.challenge = ("next", 12)
+        automatic.accept_hold("next", 13.51, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
         self.assertEqual(automatic.last_hold, 10)
+
+    def test_records_recent_requests_without_exposing_challenge_tokens(self):
+        session = ReplaySession(None)
+        first = session.request_presence(10.0)
+        self.assertIsNone(session.request_presence(11.5))
+        second = session.request_presence(11.6)
+        session.accept_hold(first, 11.7, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        session.accept_hold(second, 12.0, reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S,
+                            browser={"visibility": "hidden", "dispatch_ms": 1, "buffered_bytes": -1})
+        session.request_presence(12.1)
+        session.request_presence(13.7)
+        recent = session.presence_diagnostics(14.0)["recent_requests"]
+        self.assertEqual([entry["outcome"] for entry in recent],
+                         ["reply_after_retry", "accepted", "no_reply_before_retry", "pending"])
+        self.assertEqual(recent[0]["rtt_ms"], 1700)
+        self.assertEqual(recent[1]["browser"], {"visibility": "hidden", "dispatch_ms": 1})
+        self.assertTrue(all("challenge" not in entry for entry in recent))
 
 
 class ResumeCheckpointTest(unittest.TestCase):
@@ -621,6 +639,9 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(failure["ok"])
         self.assertEqual(failure["actual"], status["presence"]["last_valid_age_ms"])
         self.assertEqual(failure["max"], 1000 * WEB_REPLAY_HOLD_TIMEOUT_S)
+        self.assertEqual(status["presence"]["recent_requests"][-1]["outcome"], "pending")
+        self.assertTrue(any(entry["outcome"] == "no_reply_before_retry"
+                            for entry in status["presence"]["recent_requests"]))
         commands = []
         while not self.commands.empty():
             commands.append(self.commands.get_nowait())

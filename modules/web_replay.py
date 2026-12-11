@@ -26,10 +26,12 @@ WEB_ENTRY_RADIUS_M = 5.0
 MEASURE_SECONDS = 10
 CALIBRATION_SECONDS = 120
 PRESENCE_EXPIRED = "Comando di presenza operatore scaduto"
+PRESENCE_CONNECTION_LOST = "Connessione con l’operatore interrotta"
 GUIDANCE_VIEW_PERIOD_S = 0.4
 TRACE_BUFFER_SIZE = 256
-WEB_REPLAY_HOLD_TIMEOUT_S = 2.0
-WEB_REPLAY_REPLY_TIMEOUT_S = 0.8
+WEB_REPLAY_HOLD_TIMEOUT_S = 4.0
+WEB_REPLAY_REPLY_TIMEOUT_S = 1.5
+PRESENCE_HISTORY_SIZE = 12
 RESUME_CACHE_SECONDS = 600
 RESUME_CACHE_LIMIT = 6
 HUB_SELECTION_SECONDS = 1800
@@ -212,17 +214,36 @@ class ReplaySession:
         self.presence_late = 0
         self.presence_unmatched = 0
         self.presence_last_rtt = None
+        self.presence_history = deque(maxlen=PRESENCE_HISTORY_SIZE)
 
     async def status(self, state, detail, **extra):
         await asyncio.wait_for(self.socket.send_json({
             "type": "replay_control", "state": state, "detail": detail, **extra,
         }), timeout=0.25)
 
-    def accept_hold(self, challenge, now, *, reply_timeout=HOLD_TIMEOUT_S / 2):
+    def request_presence(self, now):
+        if self.challenge is not None:
+            if now - self.challenge[1] <= WEB_REPLAY_REPLY_TIMEOUT_S:
+                return None
+            previous = self.presence_history[-1]
+            if previous["outcome"] == "pending":
+                previous["outcome"] = "no_reply_before_retry"
+        challenge = uuid4().hex
+        self.challenge = (challenge, now)
+        self.presence_sent += 1
+        self.presence_history.append({"sequence": self.presence_sent, "sent_at": now,
+                                      "challenge": challenge, "outcome": "pending"})
+        return challenge
+
+    def accept_hold(self, challenge, now, *, reply_timeout=HOLD_TIMEOUT_S / 2, browser=None):
         if self.stop_reason is not None:
             return
+        attempt = next((entry for entry in reversed(self.presence_history)
+                        if entry["challenge"] == challenge), None)
         if self.challenge is None or challenge != self.challenge[0]:
             self.presence_unmatched += 1
+            if attempt is not None and attempt["outcome"] == "no_reply_before_retry":
+                self.record_presence_reply(attempt, now, "reply_after_retry", browser)
             return
         _, issued = self.challenge
         rtt = now - issued
@@ -231,8 +252,27 @@ class ReplaySession:
             self.challenge = None
             self.presence_accepted += 1
             self.presence_last_rtt = rtt
+            if attempt is not None:
+                self.record_presence_reply(attempt, now, "accepted", browser)
         else:
             self.presence_late += 1
+            if attempt is not None:
+                self.record_presence_reply(attempt, now, "late", browser)
+
+    @staticmethod
+    def record_presence_reply(attempt, now, outcome, browser):
+        attempt.update(outcome=outcome, rtt_ms=round((now - attempt["sent_at"]) * 1000))
+        if not isinstance(browser, dict):
+            return
+        received = {}
+        if browser.get("visibility") in ("visible", "hidden"):
+            received["visibility"] = browser["visibility"]
+        for key in ("receive_gap_ms", "dispatch_ms", "buffered_bytes"):
+            value = browser.get(key)
+            if type(value) is int and 0 <= value <= 2**31 - 1:
+                received[key] = value
+        if received:
+            attempt["browser"] = received
 
     def presence_diagnostics(self, now):
         return {
@@ -242,6 +282,13 @@ class ReplaySession:
             "unmatched": self.presence_unmatched,
             "last_rtt_ms": None if self.presence_last_rtt is None else round(self.presence_last_rtt * 1000),
             "last_valid_age_ms": None if self.last_hold is None else round((now - self.last_hold) * 1000),
+            "reply_timeout_ms": round(WEB_REPLAY_REPLY_TIMEOUT_S * 1000),
+            "hold_timeout_ms": round(WEB_REPLAY_HOLD_TIMEOUT_S * 1000),
+            "recent_requests": [
+                {**{k: v for k, v in attempt.items() if k not in ("challenge", "sent_at")},
+                 "sent_age_ms": round((now - attempt["sent_at"]) * 1000)}
+                for attempt in self.presence_history
+            ],
         }
 
 
@@ -784,7 +831,7 @@ class WebReplay:
         except ValueError as exc:
             reason = str(exc)
         except (ConnectionError, asyncio.TimeoutError):
-            reason = "Connessione con l’operatore interrotta"
+            reason = PRESENCE_CONNECTION_LOST
         except Exception as exc:
             reason = "Errore nel controllo della trazione"
             print(f"[REPLAY] {type(exc).__name__}: {exc}")
@@ -810,12 +857,13 @@ class WebReplay:
         else:
             self.park_checkpoint(session, time.monotonic())
         details = {}
-        if reason == PRESENCE_EXPIRED:
+        if reason in (PRESENCE_EXPIRED, PRESENCE_CONNECTION_LOST, "Connessione chiusa"):
             presence = session.presence_diagnostics(time.monotonic())
             print(f"[REPLAY] Diagnostica presenza: {json.dumps(presence, separators=(',', ':'))}", flush=True)
             details["presence"] = presence
+        if reason == PRESENCE_EXPIRED:
             session.checks["presence"] = {"ok": False, "detail": reason, "actual": presence["last_valid_age_ms"],
-                                          "max": WEB_REPLAY_HOLD_TIMEOUT_S * 1000, "unit": "ms"}
+                                          "max": presence["hold_timeout_ms"], "unit": "ms"}
         if recovery_action is not None:
             details["recovery_action"] = recovery_action
         if trace_buffer is not None:
@@ -845,15 +893,15 @@ class WebReplay:
     async def publish_presence(self, session):
         try:
             while not session.stop_reason and not session.socket.closed:
-                now = time.monotonic()
-                if session.challenge is None or now - session.challenge[1] > WEB_REPLAY_REPLY_TIMEOUT_S:
-                    session.challenge = (uuid4().hex, now)
-                    session.presence_sent += 1
-                    await session.status("presence", "", challenge=session.challenge[0])
+                challenge = session.request_presence(time.monotonic())
+                if challenge is not None:
+                    await session.status("presence", "", challenge=challenge)
                 await asyncio.sleep(PERIOD_S)
         except Exception as exc:
+            if session.presence_history:
+                session.presence_history[-1]["send_error"] = type(exc).__name__
             if self.owner is session:
-                self.stop("Connessione con l’operatore interrotta")
+                self.stop(PRESENCE_CONNECTION_LOST)
             print(f"[REPLAY] Invio presenza interrotto: {type(exc).__name__}", flush=True)
 
     async def publish_trace(self, session, trace_buffer):
@@ -940,7 +988,7 @@ class WebReplay:
                     elif action == "hold":
                         if self.owner is session:
                             session.accept_hold(data.get("challenge"), time.monotonic(),
-                                                reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+                                                reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S, browser=data.get("browser"))
                     elif self.owner is session:
                         continue
                     elif session.measurement_task is not None and not session.measurement_task.done():
