@@ -484,22 +484,6 @@ class RouteReplay:
         result["reason"] = "Geometria e sensori validi"
         return result
 
-
-def load_mission(missions_dir, filename):
-    """Read only a JSON file directly inside missions_dir."""
-    if not isinstance(filename, str) or not filename.endswith(".json") or Path(filename).name != filename:
-        raise ValueError("Nome file missione non valido")
-    path = Path(missions_dir) / filename
-    if path.resolve().parent != Path(missions_dir).resolve():
-        raise ValueError("Missione fuori dalla cartella missions")
-    if not path.is_file() or path.stat().st_size > 5_000_000:
-        raise ValueError("Missione assente o troppo grande")
-    with path.open(encoding="utf-8-sig") as stream:
-        mission = json.load(stream)
-    if not isinstance(mission, dict):
-        raise ValueError("JSON missione non valido")
-    return mission
-
     def position_checks(self, pose, *, ordered, cross_limit_m, entry_extension_m, initial_window_m):
         clearance = self.boundary_clearance(pose)
         failures = {}
@@ -532,6 +516,22 @@ def load_mission(missions_dir, filename):
             failures["cross_track"] = {"ok": False, "detail": f"Errore laterale oltre {limit} m",
                                        "actual": cross, "max": cross_limit_m, "unit": "m"}
         return result, target, remaining
+
+
+def load_mission(missions_dir, filename):
+    """Read only a JSON file directly inside missions_dir."""
+    if not isinstance(filename, str) or not filename.endswith(".json") or Path(filename).name != filename:
+        raise ValueError("Nome file missione non valido")
+    path = Path(missions_dir) / filename
+    if path.resolve().parent != Path(missions_dir).resolve():
+        raise ValueError("Missione fuori dalla cartella missions")
+    if not path.is_file() or path.stat().st_size > 5_000_000:
+        raise ValueError("Missione assente o troppo grande")
+    with path.open(encoding="utf-8-sig") as stream:
+        mission = json.load(stream)
+    if not isinstance(mission, dict):
+        raise ValueError("JSON missione non valido")
+    return mission
 
 
 def list_mission_history(missions_dir, limit=200):
