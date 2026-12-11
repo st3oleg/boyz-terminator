@@ -609,6 +609,36 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.replay.owner)
 
 
+class ReplayPingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_control_ping_echoes_the_id_without_renewing_presence(self):
+        disconnect = asyncio.Event()
+        text_message = object()
+
+        class ControlSocket(FakeSocket):
+            async def prepare(self, _request):
+                pass
+
+            async def __aiter__(self):
+                yield SimpleNamespace(type=text_message, data=json.dumps({"type": "ping", "ping_id": 7}))
+                await disconnect.wait()
+
+        socket = ControlSocket()
+        web = SimpleNamespace(WebSocketResponse=lambda **_: socket, WSMsgType=SimpleNamespace(TEXT=text_message))
+        replay = WebReplay(lambda: None, lambda: (0, 0, True), lambda *_: None, lambda: None,
+                           profile_path=ROOT / "profilo_guida.json", fence_path=ROOT / "Geofencing" / GEOFENCE)
+        with patch.dict("sys.modules", {"aiohttp": SimpleNamespace(web=web)}):
+            task = asyncio.create_task(replay.handle(None))
+            try:
+                self.assertTrue((await socket.until("capabilities"))["ws_ping"])
+                session = next(iter(replay.sessions))
+                self.assertEqual((await socket.until("pong"))["ping_id"], 7)
+                self.assertIsNone(session.last_hold)
+                self.assertIsNone(replay.owner)
+            finally:
+                disconnect.set()
+                await task
+
+
 class WebReplayTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.socket = FakeSocket()

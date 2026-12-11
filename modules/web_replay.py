@@ -257,6 +257,10 @@ class ReplaySession:
             "type": "replay_control", "state": state, "detail": detail, **extra,
         }), timeout=0.25)
 
+    async def reply_ping(self, ping_id):
+        with suppress(OSError, asyncio.TimeoutError):
+            await self.status("pong", "", ping_id=ping_id)
+
     def request_presence(self, now):
         if self.challenge is not None:
             if now - self.challenge[1] <= WEB_REPLAY_REPLY_TIMEOUT_S:
@@ -1316,6 +1320,7 @@ class WebReplay:
         await ws.prepare(request)
         session = ReplaySession(ws)
         self.sessions.add(session)
+        ping_task = None
         try:
             parameters = None
             if self.use_compass:
@@ -1324,7 +1329,7 @@ class WebReplay:
             await session.status("capabilities", "", manual=self.manual_drive is not None,
                                  nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key,
                                  replay_parameters=parameters, trace_recording=True,
-                                 presence_recovery_s=WEB_REPLAY_RECOVERY_S)
+                                 presence_recovery_s=WEB_REPLAY_RECOVERY_S, ws_ping=True)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
                     continue
@@ -1332,7 +1337,11 @@ class WebReplay:
                     data = json.loads(message.data)
                     action = data.get("type")
                     recovering = session.reconnect_task is not None and not session.reconnect_task.done()
-                    if action == "stop":
+                    if action == "ping":
+                        ping_id = data.get("ping_id")
+                        if type(ping_id) is int and 0 < ping_id < 2**53 and (ping_task is None or ping_task.done()):
+                            ping_task = asyncio.create_task(session.reply_ping(ping_id))
+                    elif action == "stop":
                         session.reconnect_until = 0.0
                         if self.owner is session:
                             self.stop("Arresto operatore")
@@ -1440,4 +1449,7 @@ class WebReplay:
                 self.disconnect(session, "Connessione con l’operatore chiusa")
             if session.task is not None:
                 await session.task
+            if ping_task is not None:
+                ping_task.cancel()
+                await asyncio.gather(ping_task, return_exceptions=True)
         return ws
