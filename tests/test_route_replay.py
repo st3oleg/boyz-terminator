@@ -796,6 +796,54 @@ class ActuationTests(unittest.TestCase):
         with self.assertRaisesRegex(RouteStop, r"Spostamento GNSS .*limite 1\.500 m/s"):
             drive(3.6, 2.1)
 
+    def test_overlapping_rtcm_and_compass_faults_keep_their_own_deadlines(self):
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower = RoverFollower(RouteReplay(mission(), fence()), self.profile, adaptive=True, use_compass=True,
+                                  confirm_faults=True)
+        imu = {"source": "WT9011DCL", "heading_deg": 90, "last_update": 100}
+        follower.align(gps, imu, rtcm, 100)
+
+        def step(tick, *, corrections=True, compass=True):
+            now = 100 + tick
+            return follower.step({**gps, "last_update": now}, {**imu, "last_update": now if compass else 90},
+                                 {**rtcm, "connected": corrections}, now, tick, 0.2)
+
+        self.assertEqual(step(0, corrections=False)[0], (0, 0))
+        self.assertEqual(step(0.6, corrections=False, compass=False)[0], (0, 0))
+        self.assertEqual(follower.fault_started, {"rtcm": (0, None), "imu": (0.6, None)})
+        self.assertEqual(step(1.1, compass=False)[0], (0, 0))
+        self.assertEqual(follower.fault_started, {"imu": (0.6, None)})
+        self.assertEqual(step(1.59, compass=False)[0], (0, 0))
+        with self.assertRaisesRegex(RouteStop, "Bussola"):
+            step(1.61, compass=False)
+
+    def test_cross_track_confirmation_continues_during_a_new_rtcm_fault(self):
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        follower = RoverFollower(RouteReplay(mission(), fence()), self.profile, adaptive=True, confirm_faults=True)
+        follower.align(gps, {"yaw": 0, "last_update": 100}, rtcm, 100)
+        off_track = {**gps, "lat": ORIGIN_LAT + math.degrees(1.1 / EARTH_RADIUS_M)}
+        self.assertEqual(follower.step(off_track, {"yaw": 0, "last_update": 100}, rtcm, 100, 0, 0.2)[0], (0, 0))
+        with self.assertRaisesRegex(RouteStop, "Errore laterale"):
+            follower.step({**off_track, "last_update": 101.1}, {"yaw": 0, "last_update": 101.1},
+                          {**rtcm, "connected": False}, 101.1, 1.1, 0.2)
+        self.assertEqual(follower.fault_started["rtcm"], (1.1, None))
+
+    def test_motion_watchdogs_keep_the_time_used_before_a_neutral_pause(self):
+        follower = RoverFollower(self.route, self.profile, adaptive=True, confirm_faults=True)
+        follower.progress_at = 1
+        follower.traction_boost_started = 2
+        follower.pivot_yaw = (10, 3)
+        follower.pivot_pwm_at = 4
+        follower.pause_motion(5)
+        follower.pause_motion(9)
+        follower._advance_paused_motion_clock(14)
+        self.assertEqual(14 - follower.progress_at, 4)
+        self.assertEqual(14 - follower.traction_boost_started, 3)
+        self.assertEqual(14 - follower.pivot_yaw[1], 2)
+        self.assertEqual(14 - follower.pivot_pwm_at, 1)
+
     def test_sustained_rmc_and_position_faults_stop_strictly_after_one_second(self):
         profile = {**self.profile, "max_speed_mps": 0.50, "fix_slowdown_start_mps": 1.20,
                    "fix_stop_mps": 1.50, "rmc_slowdown_start_mps": 1.50, "rmc_stop_mps": 2.00}

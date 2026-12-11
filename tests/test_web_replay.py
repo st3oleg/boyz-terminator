@@ -4,10 +4,11 @@ import math
 import tempfile
 from pathlib import Path
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from modules.follow_route import GEOFENCE, HOLD_TIMEOUT_S, RouteStop, replay_parameters
+from modules.follow_route import GEOFENCE, HOLD_TIMEOUT_S, RouteStop, RoverFollower, replay_parameters
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import OrderedRoute
 from modules.web_replay import (
@@ -83,6 +84,9 @@ class FakeFollower:
 
     def heading_deg(self, _imu):
         return 0
+
+    def pause_motion(self, _tick):
+        pass
 
     def step(self, gps, *_):
         if gps["rtk_status"] != "FIX":
@@ -617,7 +621,8 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
                                 profile_path=ROOT / "profilo_guida.json",
                                 fence_path=ROOT / "Geofencing" / GEOFENCE)
         self.replay.owner = self.session
-        self.task = asyncio.create_task(self.replay.run(self.session, FakeFollower(), 30))
+        self.follower = FakeFollower()
+        self.task = asyncio.create_task(self.replay.run(self.session, self.follower, 30))
 
     async def asyncTearDown(self):
         self.replay.stop("Fine test")
@@ -682,6 +687,59 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         self.session.accept_hold(pulse["challenge"], time.monotonic(), reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
         self.assertEqual(await asyncio.wait_for(self.commands.get(), 1), (10, 10))
 
+    async def test_live_link_can_recover_while_the_original_rtk_timer_is_still_running(self):
+        self.session.allow_presence_recovery = True
+        self.follower.confirm_faults = True
+        self.follower.rtk_wait_since = None
+        self.follower.observe_rtk_recovery = lambda checks, tick: RoverFollower.observe_rtk_recovery(
+            self.follower, checks, tick)
+        def monitor(gps, _imu, _rtcm, _now, tick, **_):
+            checks = {"rtk": {"ok": gps["rtk_status"] == "FIX", "detail": "RTK FIX assente (stato FLOAT)"}}
+            self.follower.observe_rtk_recovery(checks, tick)
+            return checks, (None, None), None
+
+        self.follower.monitor_safety = monitor
+        step = self.follower.step
+
+        def guarded_step(gps, *rest):
+            if gps["rtk_status"] == "FLOAT":
+                checks = {"rtk": {"ok": False, "detail": "RTK FIX assente (stato FLOAT)"}}
+                self.follower.observe_rtk_recovery(checks, rest[-2])
+                return (0, 0), {"alert": checks["rtk"]["detail"], "paused": True, "checks": checks}
+            return step(gps, *rest)
+
+        self.follower.step = guarded_step
+        with patch("modules.web_replay.WEB_REPLAY_RECOVERY_S", 1.0), patch("modules.web_replay.WEB_REPLAY_REPLY_TIMEOUT_S", 0.8):
+            await self.hold()
+            self.fix = "FLOAT"
+            for kind in ("rtk", "presence"):
+                while True:
+                    alert = await self.socket.until("drive_alert")
+                    if (alert["timing"] or {}).get("kind") == kind:
+                        break
+                if kind == "rtk":
+                    rtk_since = self.follower.rtk_wait_since
+                    while not self.commands.empty():
+                        self.commands.get_nowait()
+            self.assertGreater(alert["timing"]["rtk_elapsed_s"], alert["timing"]["elapsed_s"])
+
+            async def answer_presence():
+                while True:
+                    pulse = await self.socket.until("presence")
+                    self.session.accept_hold(pulse["challenge"], time.monotonic(), reply_timeout=0.8)
+
+            answers = asyncio.create_task(answer_presence())
+            try:
+                await asyncio.sleep(1.2)
+                self.assertIs(self.replay.owner, self.session)
+                self.assertEqual(self.follower.rtk_wait_since, rtk_since)
+                self.assertFalse(self.commands.empty())
+                while not self.commands.empty():
+                    self.assertEqual(self.commands.get_nowait(), (0, 0))
+            finally:
+                answers.cancel()
+                await asyncio.gather(answers, return_exceptions=True)
+
     async def test_slow_presence_send_does_not_hold_the_control_loop(self):
         pulse = await self.socket.until("presence")
         sending = asyncio.Event()
@@ -741,6 +799,83 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 1)
         self.assertEqual(self.commands.get_nowait(), (0, 0))
         self.assertIsNone(self.replay.owner)
+
+
+class ReconnectRtkTest(unittest.IsolatedAsyncioTestCase):
+    async def test_replacing_socket_does_not_renew_a_running_pose_deadline(self):
+        session = ReplaySession(FakeSocket())
+        session.reconnect_generation = 0
+        session.reconnect_pose_deadline = 102.0
+        tick = 100.0
+
+        async def advance(_):
+            nonlocal tick
+            tick += 1
+
+        def snapshot():
+            return ({"rtk_status": "FIX", "lat": 45, "lon": 11, "last_update": tick},
+                    {}, {"connected": True, "age_seconds": 0.1}, tick)
+
+        replay = WebReplay(snapshot, lambda: (0, 0, False), None, None, profile_path="unused", fence_path="unused")
+        clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: tick)
+        with patch("modules.web_replay.time", clock), patch("modules.web_replay.asyncio.sleep", advance):
+            with self.assertRaisesRegex(RouteStop, "Posa non confermata"):
+                await replay.confirm_resume_stationary(session, link_deadline=105.0)
+        self.assertEqual(tick, 102.0)
+
+    async def test_new_socket_can_confirm_pose_after_link_deadline(self):
+        session = ReplaySession(FakeSocket())
+        session.reconnect_generation = 0
+        session.reconnect_rtk_since = 96.0
+        session.reconnect_last_fix = 95.0
+        tick = 100.0
+
+        async def advance(_):
+            nonlocal tick
+            self.assertEqual(session.reconnect_rtk_since, 96.0)
+            tick += 1
+            if tick >= 103:
+                session.last_hold = tick
+                session.presence_confirmed_at = tick
+
+        def snapshot():
+            return ({"rtk_status": "FIX" if tick >= 109 else "FLOAT",
+                     "lat": 45, "lon": 11, "last_update": tick},
+                    {}, {"connected": True, "age_seconds": 0.1}, tick)
+
+        replay = WebReplay(snapshot, lambda: (0, 0, True), None, None, profile_path="unused", fence_path="unused")
+        clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: tick)
+        with patch("modules.web_replay.time", clock), patch("modules.web_replay.asyncio.sleep", advance):
+            stopped = await replay.confirm_resume_stationary(session, link_deadline=105.0)
+        self.assertEqual(stopped["last_update"], 110.0)
+        self.assertIsNone(session.reconnect_rtk_since)
+
+    async def test_each_outage_expires_at_its_own_deadline(self):
+        for rtk_since, expected_tick, expected_message in (
+            (50.0, 105.0, "Comando di presenza operatore scaduto"),
+            (42.0, 102.0, "Ripresa RTK scaduta"),
+        ):
+            with self.subTest(rtk_since=rtk_since):
+                session = ReplaySession(FakeSocket())
+                session.reconnect_generation = 0
+                session.reconnect_rtk_since = rtk_since
+                tick = 100.0
+
+                async def advance(_):
+                    nonlocal tick
+                    tick += 1
+
+                def snapshot():
+                    return ({"rtk_status": "FLOAT", "last_update": tick},
+                            {}, {"connected": True, "age_seconds": 0.1}, tick)
+
+                replay = WebReplay(snapshot, lambda: (0, 0, True), None, None,
+                                   profile_path="unused", fence_path="unused")
+                clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: tick)
+                with patch("modules.web_replay.time", clock), patch("modules.web_replay.asyncio.sleep", advance):
+                    with self.assertRaisesRegex(RouteStop, expected_message):
+                        await replay.confirm_resume_stationary(session, link_deadline=105.0)
+                self.assertEqual(tick, expected_tick)
 
 
 class TraceRecordingTest(unittest.IsolatedAsyncioTestCase):

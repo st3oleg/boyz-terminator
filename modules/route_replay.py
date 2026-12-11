@@ -440,39 +440,13 @@ class RouteReplay:
                 checks["imu"] = {"ok": False, "detail": str(exc)}
             return result
         pose = (x, y)
-        clearance = self.boundary_clearance(pose)
-        result["boundary_clearance_m"] = round(clearance, 3)
-        if clearance < self.margin_m:
-            result["reason"] = "Rover fuori geofence o troppo vicino al bordo"
-            result["confirmation"] = "fence"
-            result["failed_checks"] = {"fence": {"ok": False, "detail": result["reason"],
-                                                 "actual": clearance, "min": self.margin_m, "unit": "m"}}
-            return result
-        if ordered is None:
-            cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
-            remaining = None
-        else:
-            target, cross, remaining = ordered.target(
-                pose, self.controller.lookahead_m, initial_window_m=initial_window_m,
-            )
-            result["remaining_route_m"] = round(remaining, 3)
-            if ordered.cyclic:
-                result["repeat_loop"] = True
-        start = self.path[0]
-        if (entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m
-                and (ordered is None or ordered.progress == 0)):
-            ahead = next((point for point in self.path[1:] if math.dist(start, point) >= 0.5), None)
-            if ahead is not None:
-                length = math.dist(start, ahead)
-                behind = tuple(a - (b - a) * entry_extension_m / length for a, b in zip(start, ahead))
-                cross = min(cross, _distance_to_segment(pose, behind, start))
-        result["cross_track_error_m"] = round(cross, 3)
-        if cross_limit_m is not None and cross > cross_limit_m:
-            limit = f"{cross_limit_m:g}".replace(".", ",")
-            result["reason"] = f"Errore laterale oltre {limit} m"
-            result["confirmation"] = "cross_track"
-            result["failed_checks"] = {"cross_track": {"ok": False, "detail": result["reason"],
-                                                       "actual": cross, "max": cross_limit_m, "unit": "m"}}
+        position, target, remaining = self.position_checks(
+            pose, ordered=ordered, cross_limit_m=cross_limit_m, entry_extension_m=entry_extension_m,
+            initial_window_m=initial_window_m)
+        result.update(position)
+        if position["failed_checks"]:
+            key, failure = next(iter(position["failed_checks"].items()))
+            result.update(reason=failure["detail"], confirmation=key)
             return result
         goal = math.dist(pose, self.path[-1])
         result["goal_distance_m"] = round(goal, 3)
@@ -525,6 +499,39 @@ def load_mission(missions_dir, filename):
     if not isinstance(mission, dict):
         raise ValueError("JSON missione non valido")
     return mission
+
+    def position_checks(self, pose, *, ordered, cross_limit_m, entry_extension_m, initial_window_m):
+        clearance = self.boundary_clearance(pose)
+        failures = {}
+        result = {"boundary_clearance_m": round(clearance, 3), "failed_checks": failures}
+        if clearance < self.margin_m:
+            failures["fence"] = {"ok": False, "detail": "Rover fuori geofence o troppo vicino al bordo",
+                                 "actual": clearance, "min": self.margin_m, "unit": "m"}
+        target = None
+        if ordered is None:
+            cross = min(_distance_to_segment(pose, a, b) for a, b in zip(self.path, self.path[1:]))
+            remaining = None
+        else:
+            target, cross, remaining = ordered.target(
+                pose, self.controller.lookahead_m, initial_window_m=initial_window_m,
+            )
+            result["remaining_route_m"] = round(remaining, 3)
+            if ordered.cyclic:
+                result["repeat_loop"] = True
+        start = self.path[0]
+        if (entry_extension_m > 0 and math.dist(pose, start) <= entry_extension_m
+                and (ordered is None or ordered.progress == 0)):
+            ahead = next((point for point in self.path[1:] if math.dist(start, point) >= 0.5), None)
+            if ahead is not None:
+                length = math.dist(start, ahead)
+                behind = tuple(a - (b - a) * entry_extension_m / length for a, b in zip(start, ahead))
+                cross = min(cross, _distance_to_segment(pose, behind, start))
+        result["cross_track_error_m"] = round(cross, 3)
+        if cross_limit_m is not None and cross > cross_limit_m:
+            limit = f"{cross_limit_m:g}".replace(".", ",")
+            failures["cross_track"] = {"ok": False, "detail": f"Errore laterale oltre {limit} m",
+                                       "actual": cross, "max": cross_limit_m, "unit": "m"}
+        return result, target, remaining
 
 
 def list_mission_history(missions_dir, limit=200):
