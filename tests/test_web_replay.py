@@ -882,9 +882,15 @@ class ReconnectRtkTest(unittest.IsolatedAsyncioTestCase):
 
 class TraceRecordingTest(unittest.IsolatedAsyncioTestCase):
     async def test_streams_drive_and_stop_samples_without_writing_a_file(self):
+        class RotationFollower(FakeFollower):
+            def step(self, gps, *args):
+                command, plan = super().step(gps, *args)
+                return command, {**plan, "phase": "rotazione", "alert": "Rotazione lenta",
+                                 "target_heading_deg": 120, "target_heading_error_deg": -30}
+
         socket = FakeSocket()
         session = ReplaySession(socket)
-        follower = FakeFollower()
+        follower = RotationFollower()
         fix = "FIX"
         fix_at = time.time()
         commands = asyncio.Queue()
@@ -923,6 +929,13 @@ class TraceRecordingTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(first["fix_valid"])
                 self.assertFalse(last["fix_valid"])
                 self.assertEqual(last["fix_timestamp"], fix_at)
+                self.assertEqual(first["phase"], "rotazione")
+                self.assertEqual((first["target_heading_deg"], first["target_heading_error_deg"]), (120, -30))
+                self.assertNotIn("target_heading_error_deg", last)
+                diagnostics = message["diagnostics"]
+                self.assertEqual(diagnostics["events"][0]["target_heading_error_deg"], -30)
+                self.assertEqual(diagnostics["last_rotation"]["target_heading_deg"], 120)
+                self.assertEqual(diagnostics["last_rotation"]["timestamp"], samples[-2]["timestamp"])
                 self.assertEqual(list(Path(path).iterdir()), [])
             finally:
                 replay.stop("Fine test")

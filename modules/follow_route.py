@@ -154,6 +154,11 @@ def angle_delta(degrees):
     return (degrees + 180) % 360 - 180
 
 
+def rotation_angles(yaw, error):
+    return {"target_heading_deg": round((90 - yaw - error) % 360, 2) % 360,
+            "target_heading_error_deg": round(error, 2)}
+
+
 def heading_reference(mission, *, include_reverse=False):
     """Collect FIX courses and IMU yaw samples for an initial heading estimate."""
     points = mission.get("points")
@@ -818,9 +823,11 @@ class RoverFollower:
         return command, plan
 
     def _confirmed_fault(self, fault, gps, tick, progress):
+        missed_entry = fault.confirmation == "rotation_overshoot" and self.entry_progress is not None
         can_rejoin = ((fault.confirmation == "cross_track" and not self.approaching)
-                      or fault.confirmation == "rotation_rejoin")
-        if can_rejoin and self._begin_rejoin(gps, tick, progress):
+                      or fault.confirmation in ("rotation_rejoin", "rotation_overshoot"))
+        if can_rejoin and self._begin_rejoin(gps, tick, self.entry_progress if missed_entry else progress,
+                                            missed_entry=missed_entry):
             self.pause_motion(tick)
             return self.previous, {"alert": f"{fault}. Attesa prima del riaggancio automatico.",
                                    "paused": True, "recovery": "forward_rejoin_wait", "checks": fault.checks}
@@ -995,6 +1002,7 @@ class RoverFollower:
         self.pending_rejoin = (progress, tick, gps["last_update"])
         self.fault_started.pop("cross_track", None)
         self.fault_started.pop("rotation_rejoin", None)
+        self.fault_started.pop("rotation_overshoot", None)
         self.previous = (0, 0)
         self.traction_boost_started = None
         self.pivot_start = self.pivot_target = self.pivot_yaw = None
@@ -1362,11 +1370,18 @@ class RoverFollower:
     def _pivot_checks(self, pose, yaw, error=None):
         start_pose, left_turn = self.pivot_start
         checks = {}
+        if error is None and pose is not None and yaw is not None:
+            target = self.pivot_target
+            if target is not None:
+                error = round(angle_delta(math.degrees(math.atan2(target[1] - pose[1], target[0] - pose[0])) - yaw), 2)
+        angles = rotation_angles(yaw, error) if yaw is not None and error is not None else {}
         if yaw is not None:
             direction = 1 if left_turn else -1
             backwards = direction * angle_delta(yaw - self.pivot_peak_yaw) <= -PIVOT_PROGRESS_DEG
-            checks["rotation_reverse"] = RouteStop("Rotazione IMU opposta al comando",
-                                                  confirmation="rotation_reverse") if backwards else None
+            detail = "Rotazione IMU opposta al comando"
+            checks["rotation_reverse"] = RouteStop(detail, checks={"rotation_reverse": {
+                "ok": False, "detail": detail, **angles,
+            }}, confirmation="rotation_reverse") if backwards else None
         if pose is not None:
             drift_limit = self.parameters["pivot_drift_m"]
             drift = math.dist(pose, start_pose)
@@ -1374,20 +1389,20 @@ class RoverFollower:
             if drift > drift_limit:
                 detail = f"Rotazione oltre il limite di spostamento ({drift:.2f}/{drift_limit:.2f} m)"
                 checks["rotation_rejoin"] = RouteStop(detail, checks={"pivot_drift_m": {
-                    "ok": False, "detail": detail, "actual": drift, "max": drift_limit, "unit": "m",
+                    "ok": False, "detail": detail, "actual": drift, "max": drift_limit, "unit": "m", **angles,
                 }}, confirmation="rotation_rejoin")
-        if error is None and pose is not None and yaw is not None:
-            target = self.pivot_target
-            if target is not None:
-                error = round(angle_delta(math.degrees(math.atan2(target[1] - pose[1], target[0] - pose[0])) - yaw), 2)
         if error is not None:
             overshot = abs(error) > JOIN_ALIGNMENT_DEG and (error > 0) != left_turn
-            checks["rotation_overshoot"] = RouteStop("Rotazione oltre il bersaglio, inversione non consentita",
-                                                    confirmation="rotation_overshoot") if overshot else None
+            detail = "Rotazione oltre il bersaglio, inversione non consentita"
+            checks["rotation_overshoot"] = RouteStop(detail, checks={"rotation_overshoot": {
+                "ok": False, "detail": detail, "actual": abs(error), "max": JOIN_ALIGNMENT_DEG, "unit": "°", **angles,
+            }}, confirmation="rotation_overshoot") if overshot else None
         return checks
 
     def _pivot_step(self, result, error, pose, yaw, tick, elapsed, speed_ceiling=None):
         result["phase"] = "rotazione"
+        angles = rotation_angles(yaw, error)
+        result.update(angles)
         if self.pivot_start is None:
             # Keep the same target and turn direction across the wrap at 180 degrees.
             self.pivot_target = (result["target"]["x_east_m"], result["target"]["y_north_m"])
@@ -1430,12 +1445,14 @@ class RoverFollower:
         if stalled_for >= stall_limit:
             detail = f"Rotazione senza progresso ({stalled_for:.1f}/{stall_limit:g} s)"
             raise RouteStop(detail, checks={"pivot_seconds": {
-                "ok": False, "detail": detail, "actual": stalled_for, "max": stall_limit, "unit": "s",
+                "ok": False, "detail": detail, "actual": stalled_for, "max": stall_limit, "unit": "s", **angles,
             }})
         if (self.adaptive and self.motors.start_pct >= 40 and self.pivot_pwm < self.motors.max_pct
                 and tick - max(last_turn, self.pivot_pwm_at) >= PIVOT_RECOVERY_STEP_S):
             if not any(self.previous):
-                raise RouteStop("Soglia di trazione incompatibile con il limite di velocità", confirmation="rotation")
+                detail = "Soglia di trazione incompatibile con il limite di velocità"
+                raise RouteStop(detail, checks={"rotation": {"ok": False, "detail": detail, **angles}},
+                                confirmation="rotation")
             self.pivot_pwm = min(self.motors.max_pct, self.pivot_pwm + PIVOT_RECOVERY_STEP_PCT)
             self.pivot_pwm_at = tick
             result.update(alert=f"Rotazione lenta. Tentativo al {self.pivot_pwm:g}% PWM.",

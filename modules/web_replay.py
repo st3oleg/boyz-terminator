@@ -68,6 +68,14 @@ def snapshot_valid(gps, rtcm, now):
     return all(check["ok"] for check in snapshot_checks(gps, rtcm, now).values())
 
 
+def rotation_sample(plan):
+    for source in (plan, *(plan.get("checks") or {}).values()):
+        if source.get("target_heading_deg") is not None:
+            return {"target_heading_deg": source["target_heading_deg"],
+                    "target_heading_error_deg": source["target_heading_error_deg"]}
+    return {}
+
+
 def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass):
     gps, imu, _, now = snapshot
     lat, lon, fix = gps.get("lat"), gps.get("lon"), gps.get("last_update")
@@ -82,12 +90,14 @@ def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass):
             heading = compass_heading(imu, now, max_age_s=follower.parameters.get("compass_max_age_s", COMPASS_MAX_AGE_S))
         else:
             heading = (90 - follower.heading_deg(imu)) % 360
+    rotation = rotation_sample(plan)
     return {"sequence": index, "timestamp": now, "lat": lat, "lon": lon,
             "fix_timestamp": fix if age is not None else None, "fix_valid": fix_valid,
             "rtk_status": gps.get("rtk_status"), "heading_deg": heading, "pwm": pwm,
-            "phase": plan.get("phase"), "cross_track_error_m": plan.get("cross_track_error_m"),
+            "phase": "rotazione" if rotation else plan.get("phase"),
+            "cross_track_error_m": plan.get("cross_track_error_m"),
             "progress_m": follower.ordered.progress if follower.ordered is not None else None,
-            "recovery": plan.get("recovery")}
+            "recovery": plan.get("recovery"), **rotation}
 
 
 def measured_heading(samples):
@@ -903,6 +913,8 @@ class WebReplay:
         trace_last_snapshot = None
         incidents = []
         last_incident = None
+        last_rotation = None
+        stop_plan = {}
         last_snapshot = None
         last_fix_at = None
         last_command = (0, 0)
@@ -1054,6 +1066,9 @@ class WebReplay:
                         command, plan = follower.step(*snapshot, tick, tick - last_step)
                     self.drive(*command)
                     last_command = command
+                    rotation = rotation_sample(plan)
+                    if rotation:
+                        last_rotation = {"timestamp": snapshot[-1], **rotation}
                     if trace_buffer is not None:
                         trace_buffer.append(trace_sample(follower, snapshot, command, plan, trace_count,
                                                          use_compass=self.use_compass))
@@ -1068,7 +1083,8 @@ class WebReplay:
                     if any(incident) and incident != last_incident:
                         entry = {"timestamp": snapshot[-1], "recovery": incident[0], "detail": incident[1],
                                  "pwm": command, "attempted_pwm": plan.get("attempted_pwm"),
-                                 "progress_m": follower.ordered.progress if follower.ordered is not None else None}
+                                 "progress_m": follower.ordered.progress if follower.ordered is not None else None,
+                                 **rotation}
                         failed_checks = {name: check for name, check in (plan.get("checks") or {}).items()
                                          if check["ok"] is False}
                         if failed_checks:
@@ -1111,6 +1127,10 @@ class WebReplay:
         except RouteStop as exc:
             if exc.checks:
                 session.checks.update(exc.checks)
+                stop_plan = {"checks": exc.checks}
+                rotation = rotation_sample(stop_plan)
+                if rotation and last_snapshot is not None:
+                    last_rotation = {"timestamp": last_snapshot[-1], **rotation}
             reason = str(exc)
             recovery_action = exc.recovery_action
         except ValueError as exc:
@@ -1174,14 +1194,14 @@ class WebReplay:
             details["recovery_action"] = recovery_action
         if trace_buffer is not None:
             if last_snapshot is not None and last_snapshot is not trace_last_snapshot:
-                trace_buffer.append(trace_sample(follower, last_snapshot, last_command, {}, trace_count,
+                trace_buffer.append(trace_sample(follower, last_snapshot, last_command, stop_plan, trace_count,
                                                  use_compass=self.use_compass))
                 trace_count += 1
             details["trace_sample_count"] = trace_count
         if run_log is not None:
             gps = last_snapshot[0] if last_snapshot else {}
             run_log.finish(reason=reason, last_pwm=last_command, lat=gps.get("lat"), lon=gps.get("lon"),
-                           checks=session.checks, **details)
+                           checks=session.checks, last_rotation=last_rotation, **details)
             await asyncio.wait({run_log.task}, timeout=1.0)
         if not session.socket.closed:
             if trace_buffer:
@@ -1192,6 +1212,7 @@ class WebReplay:
                                      resume_available=session.resume_progress is not None,
                                      interruptions=session.interruptions, view=session.guidance_frame,
                                      diagnostics={"events": incidents, "last_pwm": last_command,
+                                                  "last_rotation": last_rotation,
                                                   "parameters": parameters,
                                                   "log_file": run_log.path.name if run_log else None}
                                       if last_step is not None or run_log is not None else None, **details)
