@@ -32,7 +32,8 @@ GUIDANCE_VIEW_PERIOD_S = 0.4
 TRACE_BUFFER_SIZE = 256
 WEB_REPLAY_HOLD_TIMEOUT_S = 4.0
 WEB_REPLAY_REPLY_TIMEOUT_S = 1.5
-WEB_REPLAY_RECOVERY_S = 5.0
+WEB_REPLAY_RECOVERY_S = 15.0
+RECONNECT_READY_TIMEOUT_S = 5.0
 PRESENCE_RECOVERING = "Supervisione in attesa. Tentativo di riconnessione"
 HP_RECOVERING = "Server HP non raggiungibile. Tentativo di riconnessione"
 PRESENCE_HISTORY_SIZE = 12
@@ -765,7 +766,7 @@ class WebReplay:
                     session, sensor_limits=sensor_limits, link_deadline=reconnect_until)
                 if reconnect_until is not None:
                     # The link and pose have been confirmed. Allow a fresh hold on the validated route.
-                    reconnect_until = time.monotonic() + WEB_REPLAY_RECOVERY_S
+                    reconnect_until = time.monotonic() + RECONNECT_READY_TIMEOUT_S
             heading, checkpoint = checkpoint_reference
             if stationary_compass or reference is None or checkpoint["fix_timestamp"] > reference[1]["fix_timestamp"]:
                 east, north = latlon_to_local_xy(stopped["lat"], stopped["lon"], checkpoint["lat"], checkpoint["lon"])

@@ -12,7 +12,7 @@ from modules.follow_route import GEOFENCE, HOLD_TIMEOUT_S, RouteStop, RoverFollo
 from modules.pure_pursuit import EARTH_RADIUS_M
 from modules.route_replay import OrderedRoute
 from modules.web_replay import (
-    RESUME_CACHE_SECONDS, WEB_REPLAY_HOLD_TIMEOUT_S, WEB_REPLAY_REPLY_TIMEOUT_S,
+    RESUME_CACHE_SECONDS, WEB_REPLAY_HOLD_TIMEOUT_S, WEB_REPLAY_RECOVERY_S, WEB_REPLAY_REPLY_TIMEOUT_S,
     ReplaySession, WebReplay, build_follower, guidance_view_frame, parameter_capability,
 )
 
@@ -829,30 +829,31 @@ class ReconnectRtkTest(unittest.IsolatedAsyncioTestCase):
         session.reconnect_rtk_since = 96.0
         session.reconnect_last_fix = 95.0
         tick = 100.0
+        deadline = tick + WEB_REPLAY_RECOVERY_S
 
         async def advance(_):
             nonlocal tick
             self.assertEqual(session.reconnect_rtk_since, 96.0)
             tick += 1
-            if tick >= 103:
+            if tick >= 110:
                 session.last_hold = tick
                 session.presence_confirmed_at = tick
 
         def snapshot():
-            return ({"rtk_status": "FIX" if tick >= 109 else "FLOAT",
+            return ({"rtk_status": "FIX" if tick >= 118 else "FLOAT",
                      "lat": 45, "lon": 11, "last_update": tick},
                     {}, {"connected": True, "age_seconds": 0.1}, tick)
 
         replay = WebReplay(snapshot, lambda: (0, 0, True), None, None, profile_path="unused", fence_path="unused")
         clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: tick)
         with patch("modules.web_replay.time", clock), patch("modules.web_replay.asyncio.sleep", advance):
-            stopped = await replay.confirm_resume_stationary(session, link_deadline=105.0)
-        self.assertEqual(stopped["last_update"], 110.0)
+            stopped = await replay.confirm_resume_stationary(session, link_deadline=deadline)
+        self.assertEqual(stopped["last_update"], 119.0)
         self.assertIsNone(session.reconnect_rtk_since)
 
     async def test_each_outage_expires_at_its_own_deadline(self):
         for rtk_since, expected_tick, expected_message in (
-            (50.0, 105.0, "Comando di presenza operatore scaduto"),
+            (60.0, 115.0, "Comando di presenza operatore scaduto"),
             (42.0, 102.0, "Ripresa RTK scaduta"),
         ):
             with self.subTest(rtk_since=rtk_since):
@@ -860,6 +861,7 @@ class ReconnectRtkTest(unittest.IsolatedAsyncioTestCase):
                 session.reconnect_generation = 0
                 session.reconnect_rtk_since = rtk_since
                 tick = 100.0
+                deadline = tick + WEB_REPLAY_RECOVERY_S
 
                 async def advance(_):
                     nonlocal tick
@@ -874,7 +876,7 @@ class ReconnectRtkTest(unittest.IsolatedAsyncioTestCase):
                 clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: tick)
                 with patch("modules.web_replay.time", clock), patch("modules.web_replay.asyncio.sleep", advance):
                     with self.assertRaisesRegex(RouteStop, expected_message):
-                        await replay.confirm_resume_stationary(session, link_deadline=105.0)
+                        await replay.confirm_resume_stationary(session, link_deadline=deadline)
                 self.assertEqual(tick, expected_tick)
 
 
