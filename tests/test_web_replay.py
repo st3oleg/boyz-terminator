@@ -170,6 +170,23 @@ class ResumeCheckpointTest(unittest.TestCase):
                                                         100 + RESUME_CACHE_SECONDS))
         self.assertIsNone(self.destination.resume_progress)
 
+    def test_auto_reconnect_is_bounded_and_cancelled_by_operator_stop(self):
+        key = self.source.resume_key
+        self.replay.park_checkpoint(self.source, 100, reconnect_until=105)
+        self.assertFalse(self.replay.restore_checkpoint(self.destination, key, 105, reconnect=True))
+        self.replay.stop("Arresto operatore")
+        self.assertFalse(self.replay.restore_checkpoint(self.destination, key, 102, reconnect=True))
+        self.assertTrue(self.replay.restore_checkpoint(self.destination, key, 102))
+
+    def test_auto_reconnect_preserves_the_checkpoint_key_and_mission_deadline(self):
+        key = self.source.resume_key
+        self.replay.park_checkpoint(self.source, 100, reconnect_until=105, mission_deadline=113)
+        self.assertTrue(self.replay.restore_checkpoint(self.destination, key, 102, reconnect=True))
+        self.assertEqual(self.destination.resume_key, key)
+        self.assertEqual(self.destination.reconnect_until, 105)
+        self.assertEqual(self.destination.reconnect_mission_deadline, 113)
+        self.assertIsNone(self.replay.owner)
+
 
 class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -608,7 +625,7 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
 
     def snapshot(self):
         now = time.time()
-        return ({"rtk_status": self.fix, "last_update": now}, {"last_update": now},
+        return ({"rtk_status": self.fix, "last_update": now, "lat": 45, "lon": 11}, {"last_update": now},
                 {"connected": True, "age_seconds": 0.1}, now)
 
     async def hold(self):
@@ -646,6 +663,24 @@ class WebReplayTest(unittest.IsolatedAsyncioTestCase):
         while not self.commands.empty():
             commands.append(self.commands.get_nowait())
         self.assertEqual(commands[-1], (0, 0))
+
+    async def test_missed_reply_pauses_until_a_new_reply_and_stationary_fixes(self):
+        self.session.allow_presence_recovery = True
+        await self.hold()
+        pulse = await self.socket.until("presence")
+        _, issued = self.session.challenge
+        self.session.accept_hold(pulse["challenge"], issued + WEB_REPLAY_REPLY_TIMEOUT_S + 0.116,
+                                 reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        alert = await self.socket.until("drive_alert")
+        self.assertEqual(alert["timing"]["kind"], "presence")
+        paused_commands = []
+        while not self.commands.empty():
+            paused_commands.append(self.commands.get_nowait())
+        self.assertEqual(paused_commands[-1], (0, 0))
+        self.assertIs(self.replay.owner, self.session)
+        pulse = await self.socket.until("presence")
+        self.session.accept_hold(pulse["challenge"], time.monotonic(), reply_timeout=WEB_REPLAY_REPLY_TIMEOUT_S)
+        self.assertEqual(await asyncio.wait_for(self.commands.get(), 1), (10, 10))
 
     async def test_slow_presence_send_does_not_hold_the_control_loop(self):
         pulse = await self.socket.until("presence")

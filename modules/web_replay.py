@@ -11,7 +11,8 @@ import time
 from uuid import uuid4
 
 from modules.follow_route import (
-    HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S, SUPERVISED_LOOKAHEAD_M,
+    HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S, REJOIN_STATIONARY_TIMEOUT_S,
+    RTK_RECOVERY_TIMEOUT_S, SUPERVISED_LOOKAHEAD_M,
     RouteStop, RoverFollower, angle_delta, replay_parameter_spec, replay_parameters,
 )
 from modules.geofence_store import load_geofence, normalize_geofence
@@ -31,6 +32,9 @@ GUIDANCE_VIEW_PERIOD_S = 0.4
 TRACE_BUFFER_SIZE = 256
 WEB_REPLAY_HOLD_TIMEOUT_S = 4.0
 WEB_REPLAY_REPLY_TIMEOUT_S = 1.5
+WEB_REPLAY_RECOVERY_S = 5.0
+PRESENCE_RECOVERING = "Supervisione in attesa. Tentativo di riconnessione"
+HP_RECOVERING = "Server HP non raggiungibile. Tentativo di riconnessione"
 PRESENCE_HISTORY_SIZE = 12
 RESUME_CACHE_SECONDS = 600
 RESUME_CACHE_LIMIT = 6
@@ -185,6 +189,9 @@ class ResumeCheckpoint:
     reference: tuple
     interruptions: int
     expires_at: float
+    reconnect_until: float = 0.0
+    stop_generation: int = -1
+    mission_deadline: float = math.inf
 
 
 class ReplaySession:
@@ -205,6 +212,10 @@ class ReplaySession:
         self.resume_key = uuid4().hex
         self.guidance_input = None
         self.guidance_frame = None
+        self.allow_presence_recovery = False
+        self.reconnect_until = 0.0
+        self.reconnect_generation = -1
+        self.reconnect_mission_deadline = math.inf
         self.reset_presence()
 
     def reset_presence(self):
@@ -214,6 +225,10 @@ class ReplaySession:
         self.presence_late = 0
         self.presence_unmatched = 0
         self.presence_last_rtt = None
+        self.presence_confirmed_at = None
+        self.unanswered_after = -math.inf
+        self.hp_link_available = True
+        self.pending_presence_pause = False
         self.presence_history = deque(maxlen=PRESENCE_HISTORY_SIZE)
 
     async def status(self, state, detail, **extra):
@@ -225,6 +240,8 @@ class ReplaySession:
         if self.challenge is not None:
             if now - self.challenge[1] <= WEB_REPLAY_REPLY_TIMEOUT_S:
                 return None
+            self.unanswered_after = self.challenge[1]
+            self.pending_presence_pause = True
             previous = self.presence_history[-1]
             if previous["outcome"] == "pending":
                 previous["outcome"] = "no_reply_before_retry"
@@ -234,6 +251,10 @@ class ReplaySession:
         self.presence_history.append({"sequence": self.presence_sent, "sent_at": now,
                                       "challenge": challenge, "outcome": "pending"})
         return challenge
+
+    def presence_unanswered(self, now):
+        return (not self.hp_link_available or self.last_hold < self.unanswered_after or
+                self.challenge is not None and now - self.challenge[1] > WEB_REPLAY_REPLY_TIMEOUT_S)
 
     def accept_hold(self, challenge, now, *, reply_timeout=HOLD_TIMEOUT_S / 2, browser=None):
         if self.stop_reason is not None:
@@ -249,6 +270,7 @@ class ReplaySession:
         rtt = now - issued
         if 0 <= rtt <= reply_timeout:
             self.last_hold = issued
+            self.presence_confirmed_at = now
             self.challenge = None
             self.presence_accepted += 1
             self.presence_last_rtt = rtt
@@ -256,6 +278,8 @@ class ReplaySession:
                 self.record_presence_reply(attempt, now, "accepted", browser)
         else:
             self.presence_late += 1
+            self.unanswered_after = issued
+            self.pending_presence_pause = True
             if attempt is not None:
                 self.record_presence_reply(attempt, now, "late", browser)
 
@@ -284,6 +308,8 @@ class ReplaySession:
             "last_valid_age_ms": None if self.last_hold is None else round((now - self.last_hold) * 1000),
             "reply_timeout_ms": round(WEB_REPLAY_REPLY_TIMEOUT_S * 1000),
             "hold_timeout_ms": round(WEB_REPLAY_HOLD_TIMEOUT_S * 1000),
+            **({"recovery_timeout_ms": round(WEB_REPLAY_RECOVERY_S * 1000),
+                "hp_link_available": self.hp_link_available} if self.allow_presence_recovery else {}),
             "recent_requests": [
                 {**{k: v for k, v in attempt.items() if k not in ("challenge", "sent_at")},
                  "sent_age_ms": round((now - attempt["sent_at"]) * 1000)}
@@ -327,7 +353,7 @@ class WebReplay:
             if self.resume_cache[key].expires_at <= now:
                 del self.resume_cache[key]
 
-    def park_checkpoint(self, session, now):
+    def park_checkpoint(self, session, now, reconnect_until=0.0, mission_deadline=math.inf):
         self.resume_cache.pop(session.resume_key, None)
         if session.replay_input is None or session.resume_progress is None or session.resume_reference is None:
             return
@@ -335,19 +361,23 @@ class WebReplay:
         self.resume_cache[session.resume_key] = ResumeCheckpoint(
             session.replay_input, session.resume_progress, session.resume_reference, session.interruptions,
             now + RESUME_CACHE_SECONDS,
+            reconnect_until, self.stop_generation, mission_deadline,
         )
         if len(self.resume_cache) > RESUME_CACHE_LIMIT:
             del self.resume_cache[next(iter(self.resume_cache))]
 
-    def restore_checkpoint(self, session, key, now):
+    def restore_checkpoint(self, session, key, now, *, reconnect=False):
         if not isinstance(key, str) or len(key) != 32 or session.replay_input is not None:
             return False
         if self.owns_motors:
             return False
         self.prune_checkpoints(now)
-        checkpoint = self.resume_cache.pop(key, None)
+        checkpoint = self.resume_cache.get(key)
         if checkpoint is None:
             return False
+        if reconnect and (now >= checkpoint.reconnect_until or self.stop_generation != checkpoint.stop_generation):
+            return False
+        del self.resume_cache[key]
         for previous in self.sessions:
             if previous.resume_key == key:
                 previous.replay_input = None
@@ -357,6 +387,11 @@ class WebReplay:
         session.resume_progress = checkpoint.progress
         session.resume_reference = checkpoint.reference
         session.interruptions = checkpoint.interruptions
+        if reconnect:
+            session.resume_key = key
+            session.reconnect_until = checkpoint.reconnect_until
+            session.reconnect_generation = checkpoint.stop_generation
+            session.reconnect_mission_deadline = checkpoint.mission_deadline
         self.resume_cache[session.resume_key] = checkpoint
         return True
 
@@ -367,6 +402,11 @@ class WebReplay:
             self.neutral()
         manual_active = self.stop_manual(reason)
         return self.owner is not None or manual_active
+
+    def disconnect(self, session, reason):
+        if self.owner is session and session.stop_reason is None:
+            session.stop_reason = reason
+            self.neutral()
 
     async def wait_for_motor_release(self):
         deadline = time.monotonic() + 2.0
@@ -388,6 +428,7 @@ class WebReplay:
         return True
 
     def invalidate_heading(self):
+        self.stop_generation += 1
         for session in self.sessions:
             session.reference = None
             if session.resume_reference is not None:
@@ -409,7 +450,6 @@ class WebReplay:
         if self.manual_drive is None or not available or left or right:
             raise RouteStop("Ferma il Rover e verifica che la trazione reale sia disponibile")
         self.invalidate_heading()
-        self.stop_generation += 1
         self.manual_owner = session
         session.stop_reason = None
         session.reset_presence()
@@ -579,16 +619,18 @@ class WebReplay:
         except (ConnectionError, asyncio.TimeoutError):
             await session.socket.close()
 
-    async def confirm_resume_stationary(self, session):
-        deadline = time.monotonic() + 5.0
+    async def confirm_resume_stationary(self, session, *, deadline=None, sensor_limits=None):
+        deadline = time.monotonic() + 5.0 if deadline is None else deadline
         requested = time.time()
         previous = None
         while time.monotonic() < deadline:
+            if self.owner is session and session.stop_reason:
+                raise RouteStop(session.stop_reason)
             if session.socket.closed:
                 raise RouteStop("Connessione chiusa durante la verifica di ripresa")
             gps, _, rtcm, now = self.snapshot()
             left, right, available = self.motion_state()
-            sensors = snapshot_checks(gps, rtcm, now)
+            sensors = snapshot_checks(gps, rtcm, now, **(sensor_limits or {}))
             session.checks.update(sensors)
             if available and left == right == 0 and all(sensor["ok"] for sensor in sensors.values()):
                 stamp = gps["last_update"]
@@ -602,7 +644,8 @@ class WebReplay:
             await asyncio.sleep(PERIOD_S)
         raise RouteStop("Posa non confermata: servono due FIX a motori fermi")
 
-    async def prepare(self, session, data, *, resume=False, join_nearby=False, stationary_compass=False):
+    async def prepare(self, session, data, *, resume=False, join_nearby=False, stationary_compass=False,
+                      reconnect_until=None):
         if self.owns_motors:
             raise RouteStop("È già in corso una riproduzione")
         generation = self.stop_generation
@@ -617,7 +660,7 @@ class WebReplay:
                 raise RouteStop("Non c'è una corsa interrotta da riprendere", recovery_action="join_nearby")
             data = session.replay_input
             with check(session.checks, "position", "Due nuovi FIX confermati a motori fermi"):
-                stopped = await self.confirm_resume_stationary(session)
+                stopped = await self.confirm_resume_stationary(session, deadline=reconnect_until)
             heading, checkpoint = checkpoint_reference
             if stationary_compass or reference is None or checkpoint["fix_timestamp"] > reference[1]["fix_timestamp"]:
                 east, north = latlon_to_local_xy(stopped["lat"], stopped["lon"], checkpoint["lat"], checkpoint["lon"])
@@ -675,6 +718,10 @@ class WebReplay:
                                            confirm_faults=self.use_compass, hub_selection=hub_selection)
         if self.owns_motors or generation != self.stop_generation:
             raise RouteStop("Preparazione interrotta. Avvia una nuova validazione")
+        if reconnect_until is not None and time.monotonic() >= reconnect_until:
+            raise RouteStop(PRESENCE_EXPIRED)
+        if reconnect_until is not None and time.monotonic() >= session.reconnect_mission_deadline:
+            raise RouteStop("Tempo massimo della prova raggiunto")
         run_seconds = follower.run_seconds
         guidance, gps, remaining = await asyncio.to_thread(self.align, follower, session.checks)
         if self.owns_motors or generation != self.stop_generation:
@@ -699,16 +746,24 @@ class WebReplay:
             session.replay_input = data
             session.resume_progress = session.resume_reference = None
             session.interruptions = 0
+        self.stop_generation += 1
         self.owner = session
         self.resume_cache.pop(session.resume_key, None)
         session.stop_reason = None
         session.reset_presence()
-        session.task = asyncio.create_task(self.run(session, follower, run_seconds, validation, record_trace=record_trace))
+        session.task = asyncio.create_task(self.run(session, follower, run_seconds, validation,
+                                                   record_trace=record_trace, reconnect_until=reconnect_until,
+                                                   mission_deadline=session.reconnect_mission_deadline
+                                                   if reconnect_until is not None else math.inf))
 
-    async def run(self, session, follower, run_seconds, validation=None, *, record_trace=False):
+    async def run(self, session, follower, run_seconds, validation=None, *, record_trace=False,
+                  reconnect_until=None, mission_deadline=math.inf):
+        stop_generation = self.stop_generation
         validity = validation["remaining_seconds"] if validation else READY_TIMEOUT_S
         parameters = (validation or {}).get("parameters")
         deadline = time.monotonic() + min(READY_TIMEOUT_S, validity)
+        if reconnect_until is not None:
+            deadline = min(deadline, reconnect_until)
         last_step = None
         view_task = None
         presence_task = None
@@ -720,10 +775,16 @@ class WebReplay:
         incidents = []
         last_incident = None
         last_snapshot = None
+        last_fix_at = None
         last_command = (0, 0)
         recovery_action = None
+        presence_pause_at = None
+        stationary_task = None
+        last_alert_at = None
         session.guidance_input = session.guidance_frame = session.drive_alert = None
         reason = "Validazione scaduta. Verifica di nuovo la posa" if validation else "Attesa avvio scaduta"
+        if reconnect_until is not None:
+            reason = PRESENCE_EXPIRED
         try:
             await session.status("ready", "Pronto. Premi Avvia riproduzione",
                                  checks=session.checks, validation=validation)
@@ -733,9 +794,56 @@ class WebReplay:
                     raise RouteStop(session.stop_reason or "Connessione chiusa")
                 tick = time.monotonic()
                 if session.last_hold is not None:
-                    if tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
+                    expired = tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S
+                    unanswered = session.presence_unanswered(tick)
+                    if session.allow_presence_recovery and last_step is not None and (
+                        expired or unanswered or session.pending_presence_pause or presence_pause_at is not None
+                    ):
+                        if presence_pause_at is None:
+                            presence_pause_at = tick
+                            self.neutral()
+                            follower.previous = last_command = (0, 0)
+                            stationary_task = asyncio.create_task(self.confirm_resume_stationary(
+                                session, deadline=tick + WEB_REPLAY_RECOVERY_S,
+                                sensor_limits=follower.sensor_limits))
+                            detail = PRESENCE_RECOVERING if session.hp_link_available else HP_RECOVERING
+                            session.drive_alert = (detail, {
+                                "kind": "presence", "age_s": tick - session.last_hold, "elapsed_s": 0.0,
+                                "limit_s": WEB_REPLAY_RECOVERY_S})
+                            entry = {"timestamp": time.time(), "recovery": "presence", "detail": detail,
+                                     "pwm": (0, 0), "presence": session.presence_diagnostics(tick)}
+                            incidents.append(entry)
+                            if len(incidents) > 200:
+                                incidents.pop(0)
+                            if run_log is not None:
+                                run_log.sample("incident", **entry)
+                            if view_task is None or view_task.done():
+                                view_task = asyncio.create_task(self.publish_guidance(session))
+                        if tick - presence_pause_at >= WEB_REPLAY_RECOVERY_S:
+                            reason = "Posa ferma non confermata dopo il recupero del collegamento"
+                            if not session.hp_link_available:
+                                reason = "Server HP non raggiungibile. Recupero scaduto"
+                            elif expired or unanswered:
+                                reason = PRESENCE_EXPIRED
+                            raise RouteStop(reason)
+                        if (not expired and not unanswered and session.presence_confirmed_at >= presence_pause_at
+                                and stationary_task.done()):
+                            stationary_task.result()
+                            stationary_task = None
+                            presence_pause_at = None
+                            session.pending_presence_pause = False
+                            follower.progress_at = tick
+                            follower.traction_boost_started = None
+                            if getattr(follower, "pivot_yaw", None) is not None:
+                                follower.pivot_yaw = (follower.pivot_yaw[0], tick)
+                            last_step = tick - PERIOD_S
+                        else:
+                            await asyncio.sleep(PERIOD_S)
+                            continue
+                    elif expired:
                         raise RouteStop(PRESENCE_EXPIRED)
                     if last_step is None:
+                        session.pending_presence_pause = False
                         if self.log_dir is not None and not record_trace:
                             mission = (session.replay_input or {}).get("mission", {})
                             run_log = ReplayLog(self.log_dir, mission=mission.get("mission"),
@@ -747,6 +855,8 @@ class WebReplay:
                         await asyncio.to_thread(self.align, follower, session.checks)
                         if session.stop_reason or time.monotonic() - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                             raise RouteStop(session.stop_reason or PRESENCE_EXPIRED)
+                        if reconnect_until is not None and time.monotonic() >= reconnect_until:
+                            raise RouteStop(PRESENCE_EXPIRED)
                         left, right, available = self.motion_state()
                         if left or right or not available:
                             raise RouteStop("Trazione cambiata durante il calcolo del raccordo. Valida di nuovo")
@@ -755,16 +865,32 @@ class WebReplay:
                         if session.stop_reason or time.monotonic() - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                             raise RouteStop(session.stop_reason or PRESENCE_EXPIRED)
                         tick = time.monotonic()
+                        if reconnect_until is not None and tick >= reconnect_until:
+                            raise RouteStop(PRESENCE_EXPIRED)
+                        if tick >= mission_deadline:
+                            raise RouteStop("Tempo massimo della prova raggiunto")
                         last_step = tick - PERIOD_S
                         deadline = math.inf if follower.repeat_loop else tick + follower.run_seconds
+                        deadline = min(deadline, mission_deadline)
                         reason = "Tempo massimo della prova raggiunto"
+                        if session.allow_presence_recovery and session.presence_unanswered(tick):
+                            continue
                     snapshot = self.snapshot()
                     last_snapshot = snapshot
+                    if snapshot[0].get("rtk_status") == "FIX":
+                        last_fix_at = snapshot[0].get("last_update")
                     if follower.pending_rejoin is not None:
                         command, plan = await asyncio.to_thread(follower.step, *snapshot, tick, tick - last_step)
                         if session.stop_reason or session.socket.closed:
                             raise RouteStop(session.stop_reason or "Connessione chiusa")
                         tick = time.monotonic()
+                        if session.allow_presence_recovery and (
+                            session.pending_presence_pause or session.presence_unanswered(tick)
+                            or tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S
+                        ):
+                            self.neutral()
+                            follower.previous = last_command = (0, 0)
+                            continue
                         if tick - session.last_hold > WEB_REPLAY_HOLD_TIMEOUT_S:
                             raise RouteStop(PRESENCE_EXPIRED)
                     else:
@@ -778,7 +904,9 @@ class WebReplay:
                         trace_last_snapshot = snapshot
                         if trace_task is None:
                             trace_task = asyncio.create_task(self.publish_trace(session, trace_buffer))
-                    session.drive_alert = plan.get("alert")
+                    session.drive_alert = (plan.get("alert"), self.motion_alert(
+                        follower, plan, snapshot, tick, last_fix_at))
+                    last_alert_at = tick
                     incident = (plan.get("recovery"), plan.get("alert"))
                     if any(incident) and incident != last_incident:
                         entry = {"timestamp": snapshot[-1], "recovery": incident[0], "detail": incident[1],
@@ -794,7 +922,7 @@ class WebReplay:
                         if run_log is not None:
                             run_log.sample("incident", **entry)
                     last_incident = incident
-                    if view_task is None:
+                    if view_task is None or view_task.done():
                         view_task = asyncio.create_task(self.publish_guidance(session))
                     gps, imu, rtcm, now = snapshot
                     if run_log is not None:
@@ -836,7 +964,8 @@ class WebReplay:
             reason = "Errore nel controllo della trazione"
             print(f"[REPLAY] {type(exc).__name__}: {exc}")
         finally:
-            tasks = [task for task in (presence_task, view_task, trace_task) if task is not None]
+            neutral_at = time.monotonic()
+            tasks = [task for task in (presence_task, view_task, trace_task, stationary_task) if task is not None]
             for task in tasks:
                 task.cancel()
             self.neutral()
@@ -855,9 +984,22 @@ class WebReplay:
         if reason == "Servizio Rover in arresto":
             self.resume_cache.pop(session.resume_key, None)
         else:
-            self.park_checkpoint(session, time.monotonic())
+            now = time.monotonic()
+            reconnect = session.allow_presence_recovery and last_step is not None and reason in (
+                PRESENCE_CONNECTION_LOST, "Connessione chiusa", "Connessione con l’operatore chiusa")
+            reconnect_limit = (presence_pause_at if presence_pause_at is not None else neutral_at) + WEB_REPLAY_RECOVERY_S
+            self.park_checkpoint(session, now, reconnect_limit
+                                 if reconnect and stop_generation == self.stop_generation else 0.0, deadline)
         details = {}
-        if reason in (PRESENCE_EXPIRED, PRESENCE_CONNECTION_LOST, "Connessione chiusa"):
+        alert, timing = session.drive_alert or (None, None)
+        if timing and last_alert_at is not None and (alert and alert.rstrip(".") in reason or
+                                                   timing.get("kind") == "rtk" and "Ripresa RTK scaduta" in reason):
+            elapsed_since_alert = max(0.0, neutral_at - last_alert_at)
+            details["timing"] = {key: value + elapsed_since_alert if key in ("elapsed_s", "age_s")
+                                 and value is not None else value for key, value in timing.items()}
+        if reason in (PRESENCE_EXPIRED, PRESENCE_CONNECTION_LOST, "Connessione chiusa",
+                      "Server HP non raggiungibile. Recupero scaduto",
+                      "Connessione con l’operatore chiusa"):
             presence = session.presence_diagnostics(time.monotonic())
             print(f"[REPLAY] Diagnostica presenza: {json.dumps(presence, separators=(',', ':'))}", flush=True)
             details["presence"] = presence
@@ -895,13 +1037,16 @@ class WebReplay:
             while not session.stop_reason and not session.socket.closed:
                 challenge = session.request_presence(time.monotonic())
                 if challenge is not None:
-                    await session.status("presence", "", challenge=challenge)
+                    age = None if session.last_hold is None else time.monotonic() - session.last_hold
+                    await session.status("presence", "", challenge=challenge, last_valid_age_s=age)
                 await asyncio.sleep(PERIOD_S)
         except Exception as exc:
             if session.presence_history:
                 session.presence_history[-1]["send_error"] = type(exc).__name__
             if self.owner is session:
-                self.stop(PRESENCE_CONNECTION_LOST)
+                self.disconnect(session, PRESENCE_CONNECTION_LOST)
+                if session.allow_presence_recovery:
+                    await session.socket.close()
             print(f"[REPLAY] Invio presenza interrotto: {type(exc).__name__}", flush=True)
 
     async def publish_trace(self, session, trace_buffer):
@@ -920,6 +1065,34 @@ class WebReplay:
                         trace_buffer.popleft()
             await asyncio.sleep(GUIDANCE_VIEW_PERIOD_S)
 
+    @staticmethod
+    def motion_alert(follower, plan, snapshot, tick, last_fix_at):
+        detail = plan.get("alert")
+        if not detail:
+            return None
+        gps, _, _, now = snapshot
+        checks = {name: check for name, check in (plan.get("checks") or {}).items() if check["ok"] is False}
+        rtk_since = getattr(follower, "rtk_wait_since", None)
+        if rtk_since is not None:
+            return {"kind": "rtk", "state": gps.get("rtk_status"), "age_s": sample_age(now, last_fix_at),
+                    "elapsed_s": tick - rtk_since, "limit_s": RTK_RECOVERY_TIMEOUT_S, "checks": checks}
+        rejoin = getattr(follower, "pending_rejoin", None)
+        entry = getattr(follower, "entry_stop", None)
+        fault = getattr(follower, "pending_fault", None)
+        if rejoin or entry:
+            return {"kind": "stationary", "elapsed_s": tick - (rejoin[1] if rejoin else entry[0]),
+                    "limit_s": REJOIN_STATIONARY_TIMEOUT_S, "checks": checks}
+        if fault:
+            return {"kind": "fault", "elapsed_s": tick - fault[1], "checks": checks}
+        speed_faults = getattr(follower, "speed_faults", {})
+        if speed_faults and plan.get("paused"):
+            return {"kind": "fault", "elapsed_s": tick - min(start for start, _ in speed_faults.values()),
+                    "checks": checks}
+        if plan.get("recovery") in ("traction_boost", "pivot_pwm"):
+            started = follower.progress_at if plan["recovery"] == "traction_boost" else follower.pivot_yaw[1]
+            return {"kind": "progress", "elapsed_s": tick - started, "checks": checks}
+        return {"checks": checks}
+
     async def publish_guidance(self, session):
         previous = previous_alert = None
         while True:
@@ -927,7 +1100,8 @@ class WebReplay:
             if alert != previous_alert:
                 previous_alert = alert
                 try:
-                    await session.status("drive_alert", alert or "")
+                    detail, timing = alert or ("", None)
+                    await session.status("drive_alert", detail or "", timing=timing)
                 except (ConnectionError, asyncio.TimeoutError):
                     return
             sample = session.guidance_input
@@ -958,7 +1132,8 @@ class WebReplay:
                     parameters = await asyncio.to_thread(parameter_capability, self.profile_path)
             await session.status("capabilities", "", manual=self.manual_drive is not None,
                                  nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key,
-                                 replay_parameters=parameters, trace_recording=True)
+                                 replay_parameters=parameters, trace_recording=True,
+                                 presence_recovery_s=WEB_REPLAY_RECOVERY_S)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
                     continue
@@ -966,10 +1141,19 @@ class WebReplay:
                     data = json.loads(message.data)
                     action = data.get("type")
                     if action == "stop":
+                        session.reconnect_until = 0.0
                         if self.owner is session:
                             self.stop("Arresto operatore")
                         elif self.manual_owner is session:
                             self.stop_manual("Arresto operatore")
+                    elif action == "enable_presence_recovery":
+                        session.allow_presence_recovery = True
+                    elif action == "hp_link":
+                        if self.owner is session and session.allow_presence_recovery:
+                            session.hp_link_available = data.get("available") is True
+                            if not session.hp_link_available:
+                                session.pending_presence_pause = True
+                                self.neutral()
                     elif action == "manual_arm":
                         try:
                             self.arm_manual(session, data.get("direction"))
@@ -982,9 +1166,20 @@ class WebReplay:
                         if self.manual_owner is session:
                             self.stop_manual("Comando manuale rilasciato")
                     elif action == "restore_resume":
-                        restored = self.restore_checkpoint(session, data.get("key"), time.monotonic())
+                        reconnect = data.get("reconnect") is True
+                        restored = self.restore_checkpoint(session, data.get("key"), time.monotonic(),
+                                                           reconnect=reconnect)
                         await session.status("resume_restored", "", resume_available=restored,
-                                             interruptions=session.interruptions)
+                                             interruptions=session.interruptions, reconnect=reconnect,
+                                             resume_key=session.resume_key)
+                    elif action == "reconnect_resume":
+                        until = session.reconnect_until
+                        session.reconnect_until = 0.0
+                        if time.monotonic() >= until or self.stop_generation != session.reconnect_generation:
+                            raise RouteStop(PRESENCE_EXPIRED)
+                        session.checks = {}
+                        await self.prepare(session, data, resume=True, stationary_compass=self.use_compass,
+                                           reconnect_until=until)
                     elif action == "hold":
                         if self.owner is session:
                             session.accept_hold(data.get("challenge"), time.monotonic(),
@@ -1018,7 +1213,7 @@ class WebReplay:
                         await self.prepare(session, data, resume=action == "resume", join_nearby=action == "join_nearby",
                                            stationary_compass=data.get("stationary_compass") is True)
                 except (RouteStop, AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as exc:
-                    checks = session.checks if action in ("prepare", "resume", "join_nearby") else {}
+                    checks = session.checks if action in ("prepare", "resume", "join_nearby", "reconnect_resume") else {}
                     if isinstance(exc, RouteStop) and exc.checks:
                         checks.update(exc.checks)
                     await session.status("blocked", str(exc), checks=checks,
@@ -1036,7 +1231,7 @@ class WebReplay:
                 session.measurement_task.cancel()
                 await asyncio.gather(session.measurement_task, return_exceptions=True)
             if self.owner is session:
-                self.stop("Connessione con l’operatore chiusa")
+                self.disconnect(session, "Connessione con l’operatore chiusa")
             if session.task is not None:
                 await session.task
         return ws
