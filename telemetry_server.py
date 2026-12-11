@@ -25,7 +25,7 @@ import subprocess
 import shutil
 import sqlite3
 import socket
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 from aiohttp import web
 
@@ -45,7 +45,8 @@ from modules.hub_reporter import HubReporter
 from modules.motor import MotorDriver
 from modules.motor_ramp import TeleopMotorRamp
 from modules.gcs_presence import GCS_PROTOCOL, GCS_PRESENCE_PERIOD_S, GCS_SEND_TIMEOUT_S, GcsPresence
-from modules.mission_archive import mission_body, persist_mission
+from modules.mission_archive import mission_body, persist_mission, save_local_mission
+from modules.filare_recording import ARTIFACTS, CAMERA_STREAMS, FilareRecording, artifact_path
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
                                   GEOFENCE, RouteStop, angle_delta, straight_approach)
@@ -177,6 +178,7 @@ is_recording = False
 has_unsaved_record = False
 record_save_in_progress = False
 record_save_key = None
+filare_capture = None
 current_mission_name = "Filare_1"
 recorded_points = []
 recorded_events = []
@@ -655,6 +657,25 @@ async def handle_mission_download(request):
         return web.json_response({"error": "mission_unavailable"}, status=404)
 
 
+async def handle_recording_artifact(request):
+    if not authorized_hub(request):
+        raise web.HTTPUnauthorized()
+    filename = request.query.get("filename", "")
+    kind = request.match_info["kind"]
+    try:
+        mission = await asyncio.to_thread(load_mission, MISSIONS_DIR, filename)
+        path = await asyncio.to_thread(artifact_path, MISSIONS_DIR, mission.get("capture"), kind)
+    except (OSError, ValueError, RecursionError):
+        raise web.HTTPNotFound() from None
+    suffix, content_type = ARTIFACTS[kind]
+    download = quote(f"{Path(filename).stem}-{suffix}", safe="")
+    return web.FileResponse(path, headers={
+        "Content-Type": content_type,
+        "Content-Disposition": f"attachment; filename*=UTF-8''{download}",
+        "Cache-Control": "private, no-store",
+    })
+
+
 async def handle_vineyard_js(request):
     return web.FileResponse(os.path.join(STATIC_DIR, "vineyard.js"))
 
@@ -738,10 +759,51 @@ async def pause_replay_for_gcs(ws, command_id=None):
     await ws.send_json(result)
 
 
+async def save_current_recording():
+    global is_recording, has_unsaved_record, record_save_in_progress, record_save_key, filare_capture
+    is_recording = False
+    record_save_in_progress = True
+    try:
+        capture = await filare_capture.finish() if filare_capture is not None else None
+        if record_save_key is None:
+            timestamp = capture["started_at"] if capture else time.time()
+            identifier = capture["id"] if capture else uuid4().hex[:8]
+            record_save_key = (f"{current_mission_name}_{int(timestamp)}_{identifier}.json", timestamp)
+        filename, timestamp = record_save_key
+        mission = {
+            "schema_version": 3,
+            "mission": current_mission_name,
+            "timestamp": timestamp,
+            "points_count": len(recorded_points),
+            "sampling": "one sample per new GNSS GGA update",
+            "motor_calibration": {
+                "differential_trim_pct": motor_trim_pct,
+                "trim_sign": "positive boosts right and reduces left",
+                "nominal_percentages_are_dashboard_commands": True,
+                "driver_percentages_are_pwm_command_setpoints": True,
+            },
+            "diagnostic_events": recorded_events,
+            "points": recorded_points,
+        }
+        if capture is not None:
+            mission["capture"] = capture
+        content = await asyncio.to_thread(mission_body, mission)
+        if capture is not None:
+            storage = "rover"
+            out_path = await asyncio.to_thread(save_local_mission, MISSIONS_DIR, filename, content)
+        else:
+            storage, out_path = await persist_mission(MISSIONS_DIR, filename, content)
+        has_unsaved_record = False
+        filare_capture = None
+        return filename, storage, out_path, capture
+    finally:
+        record_save_in_progress = False
+
+
 async def ws_handler(request):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
-    global record_save_in_progress, record_save_key
+    global record_save_key, filare_capture
     global recorded_events, pwr_sx, pwr_dx, motor_trim_pct
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
@@ -1013,7 +1075,15 @@ async def ws_handler(request):
                             }))
 
                     elif msg_type == "start_record":
-                        if record_save_in_progress or web_replay.owns_motors:
+                        if record_save_in_progress or web_replay.owns_motors or is_recording or has_unsaved_record:
+                            await ws.send_json({
+                                "type": "record_start_error",
+                                "message": "Salva la registrazione in corso o termina la riproduzione prima di avviarne un’altra.",
+                            })
+                            continue
+                        camera = cmd_data.get("record_camera")
+                        if camera is not None and (not isinstance(camera, str) or camera not in CAMERA_STREAMS):
+                            await ws.send_json({"type": "record_start_error", "message": "Camera non valida."})
                             continue
                         requested_name = cmd_data.get("mission_name", "Filare")
                         if not isinstance(requested_name, str):
@@ -1022,7 +1092,7 @@ async def ws_handler(request):
                         if (len(requested_name) > 64 or
                                 any(not (char.isalnum() or char in " _-") for char in requested_name)):
                             await ws.send_str(json.dumps({
-                                "type": "record_save_error",
+                                "type": "record_start_error",
                                 "message": "Nome missione non valido: usa lettere, numeri, spazi, _ o - (massimo 64 caratteri).",
                             }))
                             continue
@@ -1033,12 +1103,19 @@ async def ws_handler(request):
                         last_recorded_fix_timestamp = 0.0
                         is_recording = True
                         has_unsaved_record = True
+                        if camera is not None:
+                            if camera == "csi":
+                                camera_available = csi_camera is not None
+                            else:
+                                process = video_processes.get(8081 if camera == "usb1" else 8082)
+                                camera_available = process is not None and process.poll() is None
+                            filare_capture = FilareRecording(MISSIONS_DIR, uuid4().hex, camera, camera_available)
+                            filare_capture.start()
                         print(f"[REC] Avvio '{current_mission_name}'")
 
                     elif msg_type == "stop_record":
                         if record_save_in_progress:
                             continue
-                        is_recording = False
                         if not has_unsaved_record:
                             await ws.send_str(json.dumps({
                                 "type": "record_save_error",
@@ -1046,28 +1123,8 @@ async def ws_handler(request):
                             }))
                             continue
 
-                        record_save_in_progress = True
-                        if record_save_key is None:
-                            timestamp = time.time()
-                            record_save_key = (f"{current_mission_name}_{int(timestamp)}_{uuid4().hex[:8]}.json", timestamp)
-                        filename, timestamp = record_save_key
                         try:
-                            content = await asyncio.to_thread(mission_body, {
-                                "schema_version": 3,
-                                "mission": current_mission_name,
-                                "timestamp": timestamp,
-                                "points_count": len(recorded_points),
-                                "sampling": "one sample per new GNSS GGA update",
-                                "motor_calibration": {
-                                    "differential_trim_pct": motor_trim_pct,
-                                    "trim_sign": "positive boosts right and reduces left",
-                                    "nominal_percentages_are_dashboard_commands": True,
-                                    "driver_percentages_are_pwm_command_setpoints": True,
-                                },
-                                "diagnostic_events": recorded_events,
-                                "points": recorded_points,
-                            })
-                            storage, out_path = await persist_mission(MISSIONS_DIR, filename, content)
+                            filename, storage, out_path, capture = await save_current_recording()
                         except (OSError, ValueError, RecursionError) as exc:
                             print(f"[REC] Salvataggio non riuscito ({type(exc).__name__})")
                             await ws.send_str(json.dumps({
@@ -1075,10 +1132,6 @@ async def ws_handler(request):
                                 "message": "Salvataggio non riuscito. I dati restano in memoria: riprova.",
                             }))
                             continue
-                        finally:
-                            record_save_in_progress = False
-
-                        has_unsaved_record = False
                         print(f"[REC] Salvata '{filename}' su {storage} punti={len(recorded_points)}")
 
                         resp = json.dumps({
@@ -1088,6 +1141,7 @@ async def ws_handler(request):
                             "filename": filename,
                             "file_path": out_path,
                             "storage": storage,
+                            "capture": capture,
                             "diagnostic_events_count": len(recorded_events),
                             "centerline": recorded_points
                         })
@@ -1252,6 +1306,8 @@ async def telemetry_broadcaster(app):
             "recorder": {
                 "is_recording": is_recording,
                 "can_save": has_unsaved_record and not record_save_in_progress,
+                "is_saving": record_save_in_progress,
+                "capture": filare_capture.status() if filare_capture is not None else None,
                 "points_count": len(recorded_points)
             },
             "replay": {
@@ -1445,6 +1501,11 @@ async def on_shutdown(app):
         stop_all_motors()
     for session in list(web_replay.sessions):
         await session.socket.close()
+    if filare_capture is not None and not record_save_in_progress:
+        try:
+            await save_current_recording()
+        except (OSError, ValueError, RecursionError) as exc:
+            print(f"[REC] Salvataggio all'arresto non riuscito ({type(exc).__name__})")
 
 
 async def on_cleanup(app):
@@ -1503,6 +1564,7 @@ app.router.add_get('/api/replay/missions', handle_replay_missions)
 app.router.add_post('/api/replay/validate', handle_replay_validation)
 app.router.add_post('/api/replay/selection', handle_replay_selection)
 app.router.add_get('/api/recordings/mission', handle_mission_download)
+app.router.add_get('/api/recordings/artifact/{kind}', handle_recording_artifact)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
 app.router.add_get('/automatico.html', handle_autopilota)
 app.router.add_get('/camera/usb1', handle_camera_view)

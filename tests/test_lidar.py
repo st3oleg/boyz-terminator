@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 import serial
-import struct
 import math
 import json
+import sys
 import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from socketserver import ThreadingMixIn
 
-PORTA_SERIALE = "/dev/ttyUSB0"
-BAUD_RATE = 230400
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from modules.lidar_coin_d6 import BAUD_RATE, DEFAULT_PORT, CoinD6Decoder
+
+PORTA_SERIALE = DEFAULT_PORT
 PORTA_WEB = 8085
 
 # Parametri Filtri
@@ -335,14 +338,14 @@ def applica_filtri_avanzati(sweeps_buffer):
 def decodifica_lidar(stop_event):
     global mappa_filtrata
     try:
-        ser = serial.Serial(PORTA_SERIALE, BAUD_RATE, timeout=0.1)
+        ser = serial.Serial(PORTA_SERIALE, BAUD_RATE, timeout=0.1, exclusive=True)
         ser.reset_input_buffer()
         print(f"[LIDAR] Connesso su {PORTA_SERIALE} @ {BAUD_RATE}")
     except Exception as e:
         print(f"[ERRORE FATALE] Impossibile aprire {PORTA_SERIALE}: {e}")
         return
 
-    buf = bytearray()
+    decoder = CoinD6Decoder()
     sweeps_buffer = deque(maxlen=N_SWEEPS_MEMORIA)
     giro_corrente = {}
     ultimo_angolo = 0.0
@@ -353,38 +356,7 @@ def decodifica_lidar(stop_event):
             chunk = ser.read(available if available > 0 else 64)
             if not chunk:
                 continue
-            buf.extend(chunk)
-
-            while len(buf) >= 10:
-                idx = buf.find(b'\xaa\x55')
-                if idx == -1:
-                    if buf.endswith(b'\xaa'):
-                        buf = buf[-1:]
-                    else:
-                        buf.clear()
-                    break
-
-                if idx > 0:
-                    del buf[:idx]
-                    idx = 0
-
-                if len(buf) < 10:
-                    break
-
-                lsn = buf[3]
-                pkt_len = 10 + lsn * 3  # Protocollo COIN-D6: 3 byte per campione
-                if len(buf) < pkt_len:
-                    break
-
-                pkt = buf[:pkt_len]
-                del buf[:pkt_len]
-
-                fsa = struct.unpack("<H", pkt[4:6])[0]
-                lsa = struct.unpack("<H", pkt[6:8])[0]
-                start_ang = (fsa >> 1) / 64.0
-                end_ang = (lsa >> 1) / 64.0
-                step = ((end_ang - start_ang) % 360.0) / (lsn - 1) if lsn > 1 else 0
-
+            for start_ang, samples in decoder.feed(chunk):
                 # Rilevamento fine giro completo
                 if start_ang < ultimo_angolo and (ultimo_angolo - start_ang) > 180.0:
                     if giro_corrente:
@@ -396,18 +368,8 @@ def decodifica_lidar(stop_event):
                         giro_corrente = {}
                 ultimo_angolo = start_ang
 
-                for i in range(lsn):
-                    off = 10 + (i * 3)
-                    conf = pkt[off]
-                    raw_dist = struct.unpack("<H", pkt[off+1:off+3])[0]
-                    dist_mm = raw_dist / 4.0
-
+                for ang, dist_mm, conf in samples:
                     if 80 <= dist_mm <= 10000 and conf >= CONFIDENZA_MIN:
-                        # NOTA DI MONTAGGIO:
-                        # Il sensore LiDAR COIN-D6 è installato ruotato fisicamente di 180° rispetto al telaio.
-                        # Per riallineare il fronte rover (0° Avanti, 90° DX, 270° SX), applichiamo un offset
-                        # fisso di +180° a ogni raggio acquisito prima di memorizzarlo nei bin di scansione.
-                        ang = (start_ang + step * i + 180.0) % 360.0
                         ang_bin = round(ang * 2) / 2.0
                         giro_corrente[ang_bin] = dist_mm / 1000.0
 

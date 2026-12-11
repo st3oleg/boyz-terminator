@@ -102,6 +102,16 @@ python3 /home/terminator/Documents/tools/analyze_motor_calibration.py /home/term
 
 Il programma calcola la velocità dallo spostamento tra posizioni GNSS consecutive e usa solo intervalli FIX con dry-run spento, trim zero, comandi uguali sui due lati e comando stabile da almeno 2 secondi. Produce velocità mediana/minima/massima per livello di potenza. Il CSV è diagnostico e non viene caricato automaticamente dal controllo. `Fix_1.json` precede il salvataggio delle potenze; le nuove prove a 30% e 50% sono state usate per costruire manualmente il profilo sperimentale `profilo_guida.json`. La guida completa è in [docs/calibrazione-motori-e-tracce.md](docs/calibrazione-motori-e-tracce.md).
 
+## Registrazione filare con video e LiDAR
+
+1. Apri `automatico.html` sul Rover e seleziona la camera da registrare. Inserisci il nome del filare e premi **REC FILARE + VIDEO + LiDAR**. La camera registrata è quella selezionata all'avvio.
+2. Premi **Salva sessione**. Il Raspberry salva la traccia nella cartella delle missioni e gli allegati in `media/<id-sessione>/` al suo interno. La plancia segnala sensori mancanti, acquisizioni interrotte e file disponibili. Puoi usare di nuovo lo stesso nome per un secondo passaggio. Ogni sessione conserva il proprio JSON con lo stato RTK per punto.
+3. Sull'HP apri **Registrazioni**, scegli il Rover e premi **Sincronizza nuove missioni**. Seleziona la missione e scarica gli allegati quando il Rover è raggiungibile. Il video è un file MKV con fotogrammi MJPEG riproducibile, per esempio, con VLC.
+
+Il Raspberry deve avere `ffmpeg` nel PATH del servizio Rover. FFmpeg salva il flusso locale MJPEG senza ricodificarlo. Il LiDAR COIN-D6 usa `/dev/ttyUSB0` a 230400 baud. Imposta `ROVER_LIDAR_PORT` nell'ambiente del servizio per scegliere un'altra porta, preferibilmente un link stabile in `/dev/serial/by-id/`. Chiudi la mappa diagnostica LiDAR prima della sessione per liberare la porta seriale.
+
+Il JSON della missione contiene `capture.started_at` e `capture.ended_at` in secondi Unix del Raspberry. Per allineare il video usa i PTS del file MKV a partire da `capture.video.time_origin`. L'ultimo fotogramma può arrivare durante la chiusura del flusso. Il file LiDAR ha un oggetto JSON per pacchetto con `timestamp` assegnato alla ricezione e campioni `[angolo rispetto al Rover in gradi, distanza in mm, confidenza]`. I timestamp di video e LiDAR indicano la ricezione sul Raspberry.
+
 ## Riproduzione supervisionata
 
 La prima prova ad anello è stata riportata il **2 dicembre 2026, nel pomeriggio**. Gli hash HP e Rover, gli orari dei push e il confine tra il giro osservato e le modifiche successive sono nel riferimento [Codice 0 di inizio dicembre](docs/codice-0-inizio-dicembre.md).
