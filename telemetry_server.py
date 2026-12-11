@@ -44,6 +44,7 @@ from modules.hub_outbox import OutboxFull
 from modules.hub_reporter import HubReporter
 from modules.motor import MotorDriver
 from modules.motor_ramp import TeleopMotorRamp
+from modules.gcs_presence import GCS_PROTOCOL, GCS_PRESENCE_PERIOD_S, GCS_SEND_TIMEOUT_S, GcsPresence
 from modules.mission_archive import mission_body, persist_mission
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
@@ -700,6 +701,43 @@ async def hub_ws_handler(request):
     return await ws_handler(request)
 
 
+def teleop_watchdog_stop():
+    global last_motor_command, last_motor_command_timestamp
+    stop_all_motors()
+    last_motor_command = "watchdog_stop"
+    last_motor_command_timestamp = time.time()
+    _record_motor_event("watchdog_stop")
+
+
+async def supervise_gcs(ws, presence):
+    try:
+        while not ws.closed:
+            now = time.monotonic()
+            if ws is teleop_owner and not web_replay.owns_motors and not presence.is_fresh(now):
+                teleop_watchdog_stop()
+            challenge = presence.issue(now)
+            if challenge is not None:
+                await asyncio.wait_for(ws.send_json({"type": "gcs_presence", "challenge": challenge}),
+                                       timeout=GCS_SEND_TIMEOUT_S)
+            await asyncio.sleep(GCS_PRESENCE_PERIOD_S)
+    except Exception as exc:
+        if ws is teleop_owner and not web_replay.owns_motors:
+            teleop_watchdog_stop()
+        print(f"[GCS] Invio presenza interrotto: {type(exc).__name__}", flush=True)
+        await ws.close()
+
+
+async def pause_replay_for_gcs(ws, command_id=None):
+    web_replay.stop("Arresto dalla teleoperazione")
+    released = await web_replay.wait_for_motor_release()
+    detail = ("Riproduzione in pausa. Premi di nuovo un tasto per guidare."
+              if released else "Trazione ancora occupata. Usa STOP.")
+    result = {"type": "gcs_takeover_result", "detail": detail}
+    if command_id is not None:
+        result.update(type="command_ack", command_id=command_id, accepted=False)
+    await ws.send_json(result)
+
+
 async def ws_handler(request):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
@@ -708,8 +746,10 @@ async def ws_handler(request):
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
 
-    ws = web.WebSocketResponse(max_msg_size=8_000_000)
+    ws = web.WebSocketResponse(max_msg_size=8_000_000, protocols=(GCS_PROTOCOL,))
     await ws.prepare(request)
+    presence = GcsPresence() if ws.ws_protocol == GCS_PROTOCOL else None
+    presence_task = None
     ws_clients.add(ws)
     camera_task = None
     requested_preset = None
@@ -727,6 +767,8 @@ async def ws_handler(request):
 
     try:
         await ws.send_json({"type": "camera_config", "csi_enabled": CSI_CAMERA_ENABLED})
+        if presence is not None:
+            presence_task = asyncio.create_task(supervise_gcs(ws, presence))
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 received_at_ns = time.perf_counter_ns()
@@ -735,14 +777,22 @@ async def ws_handler(request):
                     cmd_data = json.loads(msg.data)
                     msg_type = cmd_data.get("type")
 
-                    if msg_type == "heartbeat":
-                        if ws is teleop_owner:
+                    if msg_type == "gcs_hold" and presence is not None:
+                        presence.accept(cmd_data.get("challenge"), time.monotonic())
+                    elif msg_type == "heartbeat":
+                        if presence is None and ws is teleop_owner:
                             last_heartbeat = time.monotonic()
 
                     elif msg_type in ("motor_turn", "motor_turn_keepalive"):
                         direction = cmd_data.get("direction")
+                        if type(direction) is not int or direction not in (-1, 0, 1):
+                            continue
+                        if (msg_type == "motor_turn" and direction and web_replay.owner is not None
+                                and presence is not None and presence.is_fresh(time.monotonic())):
+                            await pause_replay_for_gcs(ws)
+                            continue
                         if (ws is not teleop_owner or web_replay.owns_motors
-                                or type(direction) is not int or direction not in (-1, 0, 1)):
+                                or (presence is not None and not presence.is_fresh(time.monotonic()))):
                             continue
                         now = time.monotonic()
                         if msg_type == "motor_turn_keepalive":
@@ -887,10 +937,23 @@ async def ws_handler(request):
                     elif msg_type == "motor_step" and cmd_data.get("cmd", "").lower() not in (" ", "stop", "estop"):
                         cmd = cmd_data.get("cmd", "").lower()
                         if web_replay.owns_motors:
+                            if (web_replay.owner is not None and presence is not None
+                                    and presence.is_fresh(time.monotonic())
+                                    and cmd in ("w", "s", "a", "d", "1", "2",
+                                                "arrowup", "arrowdown", "arrowleft", "arrowright")):
+                                await pause_replay_for_gcs(ws, cmd_data.get("command_id"))
+                                continue
                             if cmd_data.get("command_id") is not None:
                                 await ws.send_str(json.dumps({
                                     "type": "command_ack", "command_id": cmd_data["command_id"],
                                     "accepted": False, "detail": "Riproduzione in controllo della trazione. Attendi lo stop.",
+                                }))
+                            continue
+                        if presence is not None and not presence.is_fresh(time.monotonic()):
+                            if cmd_data.get("command_id") is not None:
+                                await ws.send_str(json.dumps({
+                                    "type": "command_ack", "command_id": cmd_data["command_id"],
+                                    "accepted": False, "detail": "Attendi la conferma di presenza GCS.",
                                 }))
                             continue
 
@@ -1049,9 +1112,10 @@ async def ws_handler(request):
         ws_clients.discard(ws)
         if ws is teleop_owner and not web_replay.owns_motors:
             stop_all_motors()
-        if camera_task is not None:
-            camera_task.cancel()
-            await asyncio.gather(camera_task, return_exceptions=True)
+        tasks = [task for task in (camera_task, presence_task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     return ws
 
 
@@ -1059,17 +1123,14 @@ async def ws_handler(request):
 
 async def watchdog_task():
     """Advance the teleoperation ramp only while its controller is present."""
-    global driver_pwr_sx, driver_pwr_dx, last_motor_command, last_motor_command_timestamp, teleop_owner
+    global driver_pwr_sx, driver_pwr_dx, teleop_owner
     while True:
         await asyncio.sleep(0.02)
         if web_replay.owns_motors or teleop_owner is None:
             continue
         tick = time.monotonic()
-        if tick - last_heartbeat > WATCHDOG_TIMEOUT:
-            stop_all_motors()
-            last_motor_command = "watchdog_stop"
-            last_motor_command_timestamp = time.time()
-            _record_motor_event("watchdog_stop")
+        if teleop_owner.ws_protocol != GCS_PROTOCOL and tick - last_heartbeat > WATCHDOG_TIMEOUT:
+            teleop_watchdog_stop()
             continue
         outputs = teleop_ramp.output(tick)
         if outputs != (driver_pwr_sx, driver_pwr_dx):

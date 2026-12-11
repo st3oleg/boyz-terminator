@@ -424,6 +424,9 @@
         if (!CAMERA_PRESET_KEYS.includes(currentCameraPreset)) currentCameraPreset = 'balanced';
         let ws = null;
         const automatico = location.pathname === '/automatico.html';
+        const directGcs = !config.sharedMap && !automatico;
+        const gcsProtocol = 'terminator-gcs-v1';
+        const gcsWarningDelayMs = 2000;
         let takeoverComplete = !automatico;
         let takeoverSocket = null;
         let currentMotorTrim = 0;
@@ -588,13 +591,31 @@
             const statusTxt = document.getElementById('conn-status');
 
             csiEnabled = false;
-            ws = new WebSocket(wsUrl);
+            ws = directGcs ? new WebSocket(wsUrl, gcsProtocol) : new WebSocket(wsUrl);
+            let gcsWarningTimer;
+
+            function watchGcsLink() {
+                clearTimeout(gcsWarningTimer);
+                dot.className = "w-2 h-2 rounded-full bg-emerald-400";
+                statusTxt.innerText = "ONLINE";
+                statusTxt.className = "text-[10px] font-bold text-emerald-400";
+                gcsWarningTimer = setTimeout(() => {
+                    dot.className = "w-2 h-2 rounded-full bg-amber-400";
+                    statusTxt.innerText = "PRESENZA IN ATTESA";
+                    statusTxt.className = "text-[10px] font-bold text-amber-400";
+                }, gcsWarningDelayMs);
+            }
 
             ws.onopen = () => {
+                if (directGcs && ws.protocol !== gcsProtocol) {
+                    ws.close();
+                    return;
+                }
                 requestAutomaticoTakeover();
                 dot.className = "w-2 h-2 rounded-full bg-emerald-400";
                 statusTxt.innerText = "ONLINE";
                 statusTxt.className = "text-[10px] font-bold text-emerald-400";
+                if (directGcs) watchGcsLink();
                
                 ws.send(JSON.stringify({ type: "set_dry_run", enabled: isDryRun }));
                 ws.send(JSON.stringify({ type: "set_speed", speed: activeSpeed }));
@@ -606,7 +627,15 @@
             ws.onmessage = (event) => {
                 try {
                     const data = JSON.parse(event.data);
-                    if (data.type === "camera_config") {
+                    if (directGcs && data.type === "gcs_presence") {
+                        ws.send(JSON.stringify({type: 'gcs_hold', challenge: data.challenge}));
+                        watchGcsLink();
+                    }
+                    else if (directGcs && data.type === "gcs_takeover_result") {
+                        clearMotorTurn();
+                        document.getElementById('command-latency-detail').innerText = data.detail;
+                    }
+                    else if (data.type === "camera_config") {
                         csiEnabled = data.csi_enabled === true;
                         if (currentMainCam === "csi" && !csiEnabled) {
                             switchCamera("usb1");
@@ -793,6 +822,7 @@
             };
 
             ws.onclose = () => {
+                clearTimeout(gcsWarningTimer);
                 clearMotorTurn();
                 renderHeading(null);
                 roverMarker?.remove();
@@ -805,12 +835,13 @@
             };
         }
 
-        // Heartbeat Watchdog a 1.0s
-        setInterval(() => {
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: "heartbeat" }));
-            }
-        }, 800);
+        if (!directGcs) {
+            setInterval(() => {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({ type: "heartbeat" }));
+                }
+            }, 800);
+        }
 
         // --- COMANDI MOTORI ---
         const motorKeys = {w: 'w', arrowup: 'w', s: 's', arrowdown: 's',
