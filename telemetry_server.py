@@ -20,6 +20,7 @@ from uuid import uuid4
 import asyncio
 import time
 from contextlib import ExitStack
+from importlib.util import find_spec
 from pathlib import Path
 import subprocess
 import shutil
@@ -54,6 +55,7 @@ from modules.pure_pursuit import latlon_to_local_xy
 from modules.geofence_store import save_geofence, load_geofence, list_geofences, normalize_geofence
 from modules.csi_camera import CSICamera
 from modules.camera_presets import CAMERA_IMAGE_PRESETS, fit_control_to_range, current_control_value
+from modules.video_jpeg import compact_jpeg
 from modules.web_replay import PROTOCOL as REPLAY_PROTOCOL, WEB_ENTRY_RADIUS_M, WebReplay
 
 # Inizializzazione Hardware
@@ -67,6 +69,8 @@ VIDEO_DRIVE_PROTOCOL = "terminator-video-drive-v1"
 VIDEO_DRIVE_LIMIT = 40
 VIDEO_DRIVE_HOLD_S = 0.8
 VIDEO_SIZES = ("640x480", "1920x1080")
+VIDEO_COMPACT_AVAILABLE = find_spec("PIL") is not None
+video_compression_lock = asyncio.Lock()
 usb1_resolution = VIDEO_SIZES[0]
 usb1_capture_fps = 4
 usb1_configuring = False
@@ -797,6 +801,7 @@ async def video_test_socket(request):
     sizes = await asyncio.to_thread(usb1_video_sizes, device) if device else []
     await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
                         "capture_fps": usb1_capture_fps, "diagnostics": True,
+                        "jpeg_compact_available": VIDEO_COMPACT_AVAILABLE,
                         "presets": {key: values["label"] for key, values in CAMERA_IMAGE_PRESETS.items()} if device else {}})
     timeout = aiohttp.ClientTimeout(total=1.5)
     async with aiohttp.ClientSession(timeout=timeout) as client:
@@ -854,7 +859,7 @@ async def video_test_socket(request):
                         usb1_configuring = False
                 await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
                                     "capture_fps": usb1_capture_fps, "error": error})
-            elif command in ("frame", "diagnostic_frame"):
+            elif command in ("frame", "diagnostic_frame", "compact_frame"):
                 try:
                     started = time.monotonic()
                     source_age_ms = None
@@ -879,10 +884,28 @@ async def video_test_socket(request):
                             if len(jpeg) > 2_000_000:
                                 raise ValueError("JPEG USB 1 troppo grande")
                     payload = usb1_snapshot_jpeg(jpeg)
-                    if command == "diagnostic_frame":
-                        await asyncio.wait_for(ws.send_json({"type": "frame_timing", "camera_age_at_snapshot_ms": source_age_ms,
-                                                            "rover_snapshot_ms": round((time.monotonic() - started) * 1000, 1)}),
-                                               timeout=1.5)
+                    snapshot_ms = round((time.monotonic() - started) * 1000, 1)
+                    original_bytes = len(payload)
+                    compression_ms = 0
+                    quality = None
+                    if command == "compact_frame":
+                        if not VIDEO_COMPACT_AVAILABLE:
+                            raise ValueError("Compressione JPEG indisponibile. Installa python3-pil sul Rover.")
+                        if usb1_resolution != VIDEO_SIZES[0] or usb1_configuring:
+                            raise ValueError("La compressione JPEG richiede 640 × 480.")
+                        if video_compression_lock.locked():
+                            raise ValueError("Compressione JPEG in uso da un altro client.")
+                        async with video_compression_lock:
+                            compression_started = time.monotonic()
+                            payload, quality = await asyncio.to_thread(compact_jpeg, payload)
+                            compression_ms = round((time.monotonic() - compression_started) * 1000, 1)
+                    if command != "frame":
+                        await asyncio.wait_for(ws.send_json({
+                            "type": "frame_timing", "camera_age_at_snapshot_ms": source_age_ms,
+                            "rover_snapshot_ms": snapshot_ms, "rover_compression_ms": compression_ms,
+                            "jpeg_profile": "compact" if command == "compact_frame" else "original",
+                            "original_jpeg_bytes": original_bytes, "jpeg_quality": quality,
+                        }), timeout=1.5)
                     await asyncio.wait_for(ws.send_bytes(payload), timeout=1.5)
                 except ValueError as exc:
                     await asyncio.wait_for(ws.send_json({"type": "frame_error", "error": str(exc)}), timeout=1.5)
