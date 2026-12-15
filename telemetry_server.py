@@ -66,6 +66,8 @@ motors = None
 video_processes = {}
 VIDEO_TEST_PROTOCOL = "terminator-video-test-v1"
 VIDEO_DRIVE_PROTOCOL = "terminator-video-drive-v1"
+WEBRTC_DRIVE_PROTOCOL = "terminator-webrtc-drive-v1"
+VIDEO_DRIVE_PROTOCOLS = (VIDEO_DRIVE_PROTOCOL, WEBRTC_DRIVE_PROTOCOL)
 VIDEO_DRIVE_LIMIT = 40
 VIDEO_DRIVE_HOLD_S = 0.8
 VIDEO_SIZES = ("640x480", "1920x1080")
@@ -740,8 +742,8 @@ async def hub_ws_handler(request):
         return await web_replay.handle(request)
     if protocol == VIDEO_TEST_PROTOCOL:
         return await video_test_socket(request)
-    if protocol == VIDEO_DRIVE_PROTOCOL:
-        return await ws_handler(request, video_drive=True)
+    if protocol in VIDEO_DRIVE_PROTOCOLS:
+        return await ws_handler(request, video_drive_protocol=protocol)
     return await ws_handler(request)
 
 
@@ -994,7 +996,7 @@ async def save_current_recording():
         record_save_in_progress = False
 
 
-async def ws_handler(request, *, video_drive=False):
+async def ws_handler(request, *, video_drive_protocol=None):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner, video_drive_deadline
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
     global record_save_key, filare_capture
@@ -1002,7 +1004,9 @@ async def ws_handler(request, *, video_drive=False):
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
 
-    protocol = VIDEO_DRIVE_PROTOCOL if video_drive else GCS_PROTOCOL
+    protocol = video_drive_protocol or GCS_PROTOCOL
+    video_drive = protocol in VIDEO_DRIVE_PROTOCOLS
+    limited_drive = protocol == VIDEO_DRIVE_PROTOCOL
     ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000, protocols=(protocol,))
     await ws.prepare(request)
     presence = GcsPresence() if ws.ws_protocol == protocol else None
@@ -1235,7 +1239,7 @@ async def ws_handler(request, *, video_drive=False):
                                 }))
                             continue
 
-                        start_pct = VIDEO_DRIVE_LIMIT if video_drive else START_PCT
+                        start_pct = VIDEO_DRIVE_LIMIT if limited_drive else START_PCT
                         if cmd in ('w', 'arrowup'):
                             pwr_sx = step_up(pwr_sx, start_pct)
                             pwr_dx = step_up(pwr_dx, start_pct)
@@ -1255,9 +1259,10 @@ async def ws_handler(request, *, video_drive=False):
                         else:
                             continue
 
-                        if video_drive:
+                        if limited_drive:
                             pwr_sx = max(-VIDEO_DRIVE_LIMIT, min(VIDEO_DRIVE_LIMIT, pwr_sx))
                             pwr_dx = max(-VIDEO_DRIVE_LIMIT, min(VIDEO_DRIVE_LIMIT, pwr_dx))
+                        if video_drive:
                             video_drive_deadline = time.monotonic() + VIDEO_DRIVE_HOLD_S
                         if ws is not teleop_owner:
                             teleop_ramp.set_turn(0, time.monotonic())
@@ -1278,6 +1283,8 @@ async def ws_handler(request, *, video_drive=False):
                                 "server_process_ms": (time.perf_counter_ns() - received_at_ns) / 1_000_000,
                                 "actuator_active": bool(motors and not is_dry_run),
                                 "ramping": teleop_ramp.pending,
+                                "left_pct": pwr_sx,
+                                "right_pct": pwr_dx,
                             }))
 
                     elif msg_type in ("stop", "estop", "motor_step"):
@@ -1404,10 +1411,11 @@ async def watchdog_task():
         if web_replay.owns_motors or teleop_owner is None:
             continue
         tick = time.monotonic()
-        if teleop_owner.ws_protocol == VIDEO_DRIVE_PROTOCOL and tick >= video_drive_deadline:
+        protocol = teleop_owner.ws_protocol
+        if protocol in VIDEO_DRIVE_PROTOCOLS and tick >= video_drive_deadline:
             teleop_watchdog_stop()
             continue
-        if (teleop_owner.ws_protocol not in (GCS_PROTOCOL, VIDEO_DRIVE_PROTOCOL)
+        if (protocol != GCS_PROTOCOL and protocol not in VIDEO_DRIVE_PROTOCOLS
                 and tick - last_heartbeat > WATCHDOG_TIMEOUT):
             teleop_watchdog_stop()
             continue
@@ -1526,6 +1534,7 @@ async def telemetry_broadcaster(app):
                 "right_us": us_dx,
                 "dry_run": is_dry_run,
                 "last_command": last_motor_command,
+                "actuator_available": motors is not None,
                 "command_age_seconds": round(max(0.0, now - last_motor_command_timestamp), 3)
             },
             "recorder": {
