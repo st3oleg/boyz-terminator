@@ -69,6 +69,7 @@ VIDEO_DRIVE_PROTOCOL = "terminator-video-drive-v1"
 VIDEO_DRIVE_LIMIT = 40
 VIDEO_DRIVE_HOLD_S = 0.8
 VIDEO_SIZES = ("640x480", "1920x1080")
+VIDEO_CAPTURE_FPS = (4, 15, 30)
 VIDEO_COMPACT_AVAILABLE = find_spec("PIL") is not None
 video_compression_lock = asyncio.Lock()
 usb1_resolution = VIDEO_SIZES[0]
@@ -800,7 +801,7 @@ async def video_test_socket(request):
     device = usb_camera_devices[0] if usb_camera_devices else None
     sizes = await asyncio.to_thread(usb1_video_sizes, device) if device else []
     await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
-                        "capture_fps": usb1_capture_fps, "diagnostics": True,
+                        "capture_fps": usb1_capture_fps, "capture_options": VIDEO_CAPTURE_FPS, "diagnostics": True,
                         "jpeg_compact_available": VIDEO_COMPACT_AVAILABLE,
                         "presets": {key: values["label"] for key, values in CAMERA_IMAGE_PRESETS.items()} if device else {}})
     timeout = aiohttp.ClientTimeout(total=1.5)
@@ -828,7 +829,7 @@ async def video_test_socket(request):
                 if command.startswith("mode:"):
                     _, _, mode = command.partition(":")
                     size, _, fps = mode.partition(":")
-                    if size not in sizes or fps not in ("4", "15"):
+                    if size not in sizes or fps not in tuple(map(str, VIDEO_CAPTURE_FPS)):
                         await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
                                             "capture_fps": usb1_capture_fps, "error": "Modalità USB 1 non disponibile."})
                         continue

@@ -66,6 +66,27 @@ Per isolare il problema, annotare nello stesso intervallo: PING di Autopilota, R
 
 L'hotspot del telefono può essere influenzato da copertura cellulare, carico, risparmio energetico o temperature anomale. Il ritorno a temperatura normale non è di per sé una causa probabile di peggioramento; caldo e freddo estremi possono invece limitare il telefono. [Indicazioni Google sulla temperatura durante l'hotspot](https://support.google.com/pixelphone/answer/15679416), [indicazioni Apple sulla temperatura](https://support.apple.com/en-us/118431).
 
+## Prove video del 15 dicembre 2026
+
+La pagina **Prova video WS** sull’HP riceve JPEG della Emeet 1 da un collegamento separato dal radiocomando. Richiede un fotogramma alla volta e mostra gli FPS effettivamente disegnati. Le prime interruzioni erano dovute a JPEG USB 1 rifiutati per i byte aggiuntivi dopo il marcatore di fine immagine. Il server ora taglia quei byte. USB 1 e USB 2 hanno risposto con HTTP 200 dagli snapshot sulle porte `8081` e `8082`. Il preset **Sole forte** sulla sola USB 1 è stato confermato con lettura `exp 5`, pari a 0,5 ms, e `gain 0`. Entrambi i collegamenti della pagina si riconnettono automaticamente e la guida è disponibile quando video e controllo sono aggiornati. Dopo una caduta serve una nuova pressione per riprendere la marcia.
+
+Il primo registro, `diagnostica-video-ws-2026-12-15T10-31-48.476Z.json`, contiene 170 fotogrammi a 640×480. La lettura dello snapshot sul Rover aveva mediana circa 2 ms e il disegno nel browser circa 1 ms. Con Sole forte, a seconda della cadenza richiesta, la sola attesa tra metadati e JPEG completo aveva mediana tra circa 436 e 534 ms. Nella stessa sessione Diurno e Bilanciato produssero JPEG molto più piccoli, ma il registro non mostra se quelle immagini fossero leggibili per la guida. Il percorso era annotato come diretto.
+
+Nel registro `diagnostica-video-ws-2026-12-15T11-06-57.724Z.json`, l’unico confronto Originale/Compresso a pari frequenza era a 15 fps. Con Sole forte e 640×480, il tempo mediano richiesta → disegno scese da 619 a 349 ms, con JPEG da 75,2 a 24,9 KB. Il profilo Compresso a 4 fps, presente da solo in quel registro, ottenne 2,7 fps visualizzati, 354 ms mediani e 48 ms mediani di compressione sul Raspberry.
+
+Il confronto alternato successivo, `diagnostica-video-ws-2026-12-15T12-49-01.327Z.json`, contiene 430 fotogrammi a 640×480 con Sole forte. Il percorso Tailscale non è annotato. I ritardi sotto si riferiscono ai fotogrammi arrivati, dal momento della richiesta al disegno. Due richieste Originale a 4 fps sono andate in timeout e non sono incluse nei percentili.
+
+| FPS richiesti | Profilo | JPEG mediano | Ritardo mediano / 95° percentile | FPS visualizzati mediani | Compressione mediana / 95° percentile |
+|---:|---|---:|---:|---:|---:|
+| 4 | Originale | 73,5 KB | 596 / 1.637 ms | 1,35 | — |
+| 4 | Compresso | 24,8 KB | 396 / 817 ms | 2,4 | 50 / 99 ms |
+| 15 | Originale | 72,9 KB | 456 / 694 ms | 2,2 | — |
+| 15 | Compresso | 24,8 KB | 361 / 672 ms | 2,7 | 49 / 88 ms |
+
+La cattura di Autopilota `20261215-1250-27.9565178.mp4` dura 28,8 s ed è registrata a 30 fps. Contando i cambi visibili dell’immagine della Emeet 1 si stimano circa 4 aggiornamenti al secondo. Senza un riferimento temporale inquadrato, il filmato permette di valutare la cadenza ma non di misurare il ritardo da camera a schermo. Il PING di Autopilota continua a rappresentare l’età apparente della telemetria.
+
+La prova successiva usa GStreamer con RTP/MJPEG come riferimento locale e MediaMTX con H.264/WebRTC per il browser. Rimane da verificare la latenza effettiva in LAN e da remoto, a parità di scena. [Guida alla prova video WebRTC](prova-video-webrtc.md)
+
 ## Versioni Git discusse
 
 Il ramo aggiornato è `main`. Nel repository consultato durante la chat, `4109cad` (23 novembre 2026, 10:02 CET) è l'ultimo commit prima dei cinque preset: contiene soltanto Notturno, Bilanciato e Diurno. È una versione di prova storica, precedente anche alle pagine Video + Ping. L'operatore ha poi scelto di tornare al codice aggiornato, non di attribuire il problema di latenza alla versione.
