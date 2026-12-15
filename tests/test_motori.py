@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Test Diretto Cytron MDDS30 - INDEPENDENT BOTH (DIP: 00111111)
-- RC1 (Motore SX) -> GPIO 19 (Pin Fisico 35)
-- RC2 (Motore DX) -> GPIO 18 (Pin Fisico 12)
+- Motore SX -> GPIO 18 (Pin Fisico 12)
+- Motore DX -> GPIO 19 (Pin Fisico 35)
 Controllo a step quantizzati su multipli del 10% (0, 20, 30, 40... 100%).
 """
 
@@ -35,8 +35,8 @@ START_PCT = 20  # Primo gradino da fermo per vincere l'attrito (20%)
 STEP_PCT  = 10  # Incremento/decremento a ogni pressione tasto (10%)
 NEUTRO_US = 1500
 
-PIN_SX = 19  # RC1 -> Motore SX (Pin 35)
-PIN_DX = 18  # RC2 -> Motore DX (Pin 12)
+PIN_SX = 18  # Motore SX (Pin 12)
+PIN_DX = 19  # Motore DX (Pin 35)
 
 # --- 1. RILEVAMENTO CLIENT IP PER IL MONITOR PING ---
 def detect_client_ip():
@@ -115,7 +115,7 @@ send_motors(pct_sx, pct_dx)
 
 print("\n" + "="*68)
 print(f" CYTRON MDDS30 ATTIVO | STEP: {STEP_PCT}% | PARTENZA DA FERMO: {START_PCT}%")
-print(f" RC1 (SX) -> GPIO {PIN_SX}  | RC2 (DX) -> GPIO {PIN_DX} | PING TARGET: {TARGET_IP}")
+print(f" SX -> GPIO {PIN_SX}  | DX -> GPIO {PIN_DX} | PING TARGET: {TARGET_IP}")
 print("="*68)
 print("COMANDI:")
 print("  W / Freccia Su   : Avanti (+10%)")
@@ -166,7 +166,7 @@ def execute_step_test():
     step_sequence = [0, 20, 30, 40, 50, 60, 0]
     step_duration = 1.5
 
-    print(f"\n\n--- TEST A STEP MOTORE SX (RC1 / GPIO {PIN_SX}) ---")
+    print(f"\n\n--- TEST A STEP MOTORE SX (GPIO {PIN_SX}) ---")
     pct_dx = 0
     send_motors(0, 0)
 
@@ -185,7 +185,7 @@ def execute_step_test():
                 return
 
     time.sleep(0.5)
-    print(f"\n--- TEST A STEP MOTORE DX (RC2 / GPIO {PIN_DX}) ---")
+    print(f"\n--- TEST A STEP MOTORE DX (GPIO {PIN_DX}) ---")
     pct_sx = 0
     send_motors(0, 0)
 
