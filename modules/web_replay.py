@@ -221,6 +221,7 @@ class ReplaySession:
         self.task = None
         self.checks = {}
         self.replay_input = None
+        self.map_track = ()
         self.resume_progress = None
         self.resume_reference = None
         self.interruptions = 0
@@ -869,6 +870,10 @@ class WebReplay:
             session.resume_progress = session.resume_reference = None
             session.interruptions = 0
         self.stop_generation += 1
+        route = follower.mission_route
+        step = max(1, (len(route.path) - 1 + 249) // 250)
+        map_points = route.path[:-1:step] + route.path[-1:]
+        session.map_track = tuple(route.latlon_at(point) for point in map_points)
         self.owner = session
         self.resume_cache.pop(session.resume_key, None)
         session.stop_reason = None

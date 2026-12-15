@@ -26,9 +26,17 @@ authInternalUsers:
         path: usb1
       - action: read
         path: usb1
+      - action: publish
+        path: '~^[a-z][a-z0-9_]*-(2|4|15|30)$'
+      - action: read
+        path: '~^[a-z][a-z0-9_]*-(2|4|15|30)$'
 
 paths:
   usb1:
     runOnDemand: bash ./usb1-gstreamer.sh webrtc
     runOnDemandStartTimeout: 15s
     runOnDemandCloseAfter: 3s
+  '~^[a-z][a-z0-9_]*-(2|4|15|30)$':
+    runOnDemand: bash ./usb1-gstreamer.sh webrtc "$MTX_PATH"
+    runOnDemandStartTimeout: 15s
+    runOnDemandCloseAfter: 1s

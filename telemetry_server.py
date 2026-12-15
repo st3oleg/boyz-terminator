@@ -75,7 +75,7 @@ VIDEO_CAPTURE_FPS = (4, 15, 30)
 VIDEO_COMPACT_AVAILABLE = find_spec("PIL") is not None
 video_compression_lock = asyncio.Lock()
 usb1_resolution = VIDEO_SIZES[0]
-usb1_capture_fps = 4
+usb1_capture_fps = 30
 usb1_configuring = False
 video_drive_deadline = 0.0
 usb_camera_devices = []
@@ -1027,7 +1027,14 @@ async def ws_handler(request, *, video_drive_protocol=None):
                     break
 
     try:
-        await ws.send_json({"type": "camera_config", "csi_enabled": CSI_CAMERA_ENABLED})
+        cameras = [
+            {"id": f"usb{index}", "label": ("Anteriore", "Retro")[index - 1],
+             "device": f"USB {index}"}
+            for index in range(1, len(usb_camera_devices) + 1)
+        ]
+        if CSI_CAMERA_ENABLED:
+            cameras.append({"id": "csi", "label": "CSI", "device": "OV5647"})
+        await ws.send_json({"type": "camera_config", "csi_enabled": CSI_CAMERA_ENABLED, "cameras": cameras})
         if presence is not None:
             presence_task = asyncio.create_task(supervise_gcs(ws, presence))
         async for msg in ws:
@@ -1436,6 +1443,8 @@ async def watchdog_task():
 async def telemetry_broadcaster(app):
     """Invia a 5 Hz il payload unificato per la Mappa e per la dashboard FPV."""
     global last_recorded_fix_timestamp, replay_preview
+    displayed_route = ()
+    route_recipients = set()
     while True:
         await asyncio.sleep(0.2)
 
@@ -1542,7 +1551,11 @@ async def telemetry_broadcaster(app):
                 "can_save": has_unsaved_record and not record_save_in_progress,
                 "is_saving": record_save_in_progress,
                 "capture": filare_capture.status() if filare_capture is not None else None,
-                "points_count": len(recorded_points)
+                "points_count": len(recorded_points),
+                "last_point": (
+                    {"lat": recorded_points[-1]["lat"], "lon": recorded_points[-1]["lon"]}
+                    if recorded_points else None
+                ),
             },
             "replay": {
                 "mission": replay_mission,
@@ -1566,9 +1579,21 @@ async def telemetry_broadcaster(app):
             "rtcm": rtcm_client.snapshot()
         }
 
+        route = web_replay.owner.map_track if web_replay.owner is not None else ()
+        if route is not displayed_route:
+            displayed_route = route
+            route_recipients.clear()
+        route_recipients.intersection_update(ws_clients)
+        route_message = (
+            json.dumps({"type": "autopilot_route", "points": displayed_route})
+            if ws_clients - route_recipients else None
+        )
         raw_json = json.dumps(payload)
         for client in list(ws_clients):
             try:
+                if route_message is not None and client not in route_recipients:
+                    await client.send_str(route_message)
+                    route_recipients.add(client)
                 await client.send_str(raw_json)
             except Exception:
                 pass
@@ -1671,7 +1696,7 @@ async def on_startup(app):
             print("[WARN] Nessuna webcam USB rilevata per ustreamer.")
         for index, cam_dev in enumerate(usb_camera_devices, start=1):
             port = 8080 + index
-            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0])
+            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0], usb1_capture_fps)
             video_processes[port] = process
             time.sleep(0.2)
             if process.poll() is None:

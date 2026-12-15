@@ -16,8 +16,28 @@ if ! command -v gst-launch-1.0 >/dev/null || ! command -v gst-inspect-1.0 >/dev/
     exit 1
 fi
 
-# Legge la camera già aperta da uStreamer. La coda conserva il JPEG più recente.
-source=(souphttpsrc location=http://127.0.0.1:8081/stream is-live=true do-timestamp=true
+# Legge la sorgente MJPEG del Rover senza aprire di nuovo il dispositivo.
+path=${2:-usb1}
+stream=http://127.0.0.1:8081/stream
+rate=()
+key_interval=15
+if [[ ${1:-} == webrtc && "$path" != usb1 ]]; then
+    if [[ ! "$path" =~ ^([a-z][a-z0-9_]*)-(2|4|15|30)$ ]]; then
+        echo 'Percorso WebRTC non valido.' >&2
+        exit 1
+    fi
+    camera=${BASH_REMATCH[1]}
+    fps=${BASH_REMATCH[2]}
+    stream="http://127.0.0.1:8080/camera/$camera/stream"
+    case "$camera" in
+        usb1) stream=http://127.0.0.1:8081/stream ;;
+        usb2) stream=http://127.0.0.1:8082/stream ;;
+    esac
+    rate=('!' videorate drop-only=true "max-rate=$fps" '!' "image/jpeg,framerate=$fps/1")
+    key_interval=$(( (fps + 1) / 2 ))
+fi
+
+source=(souphttpsrc "location=$stream" is-live=true do-timestamp=true
     '!' multipartdemux '!' image/jpeg
     '!' queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream)
 
@@ -44,8 +64,10 @@ case ${1:-} in
             v4l2h264enc|x264enc) encoder=$VIDEO_WEBRTC_ENCODER ;;
             *) echo 'VIDEO_WEBRTC_ENCODER deve essere auto, v4l2h264enc o x264enc.' >&2; exit 1 ;;
         esac
-        require_elements souphttpsrc multipartdemux queue jpegdec videoconvert "$encoder" h264parse rtspclientsink
-        bitrate=${VIDEO_WEBRTC_KBPS:-1000}
+        require_elements souphttpsrc multipartdemux queue videorate jpegdec videoconvert "$encoder" h264parse rtspclientsink
+        default_bitrate=1000
+        if [[ ${fps:-} == 2 ]]; then default_bitrate=250; fi
+        bitrate=${VIDEO_WEBRTC_KBPS:-$default_bitrate}
         if [[ ! "$bitrate" =~ ^[1-9][0-9]{2,3}$ ]] || (( bitrate > 8000 )); then
             echo 'VIDEO_WEBRTC_KBPS deve essere compreso tra 100 e 8000.' >&2
             exit 1
@@ -53,13 +75,13 @@ case ${1:-} in
         if [[ "$encoder" == v4l2h264enc ]]; then
             encode=(v4l2h264enc "extra-controls=controls,video_bitrate=$((bitrate * 1000)),repeat_sequence_header=1")
         else
-            encode=(x264enc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=15 "bitrate=$bitrate")
+            encode=(x264enc tune=zerolatency speed-preset=ultrafast bframes=0 "key-int-max=$key_interval" "bitrate=$bitrate")
         fi
         echo "Encoder WebRTC: $encoder · limite richiesto $bitrate kbit/s" >&2
         if [[ "$1" == check ]]; then exit 0; fi
-        exec gst-launch-1.0 -e "${source[@]}" '!' jpegdec '!' videoconvert '!' video/x-raw,format=I420 \
+        exec gst-launch-1.0 -e "${source[@]}" "${rate[@]}" '!' jpegdec '!' videoconvert '!' video/x-raw,format=I420 \
             '!' "${encode[@]}" '!' video/x-h264,profile=baseline '!' h264parse config-interval=-1 \
-            '!' rtspclientsink location=rtsp://127.0.0.1:8554/usb1 protocols=tcp
+            '!' rtspclientsink "location=rtsp://127.0.0.1:8554/$path" protocols=tcp
         ;;
     *) echo "Uso: $0 check | webrtc | rtp-mjpeg IP_RICEVITORE [PORTA]" >&2; exit 1 ;;
 esac
