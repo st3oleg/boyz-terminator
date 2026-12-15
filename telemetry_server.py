@@ -68,6 +68,7 @@ VIDEO_DRIVE_LIMIT = 40
 VIDEO_DRIVE_HOLD_S = 0.8
 VIDEO_SIZES = ("640x480", "1920x1080")
 usb1_resolution = VIDEO_SIZES[0]
+usb1_capture_fps = 4
 usb1_configuring = False
 video_drive_deadline = 0.0
 usb_camera_devices = []
@@ -391,11 +392,11 @@ def apply_camera_image_preset(preset: str, devices=None) -> dict:
 
 # --- FUNZIONI DI SCALATA SIMMETRICHE (TEST_MOTORI.PY) ---
 
-def step_up(val: int) -> int:
+def step_up(val: int, start_pct: int = START_PCT) -> int:
     """Aumenta la percentuale verso +100% passando per i multipli di 10."""
     if val == 0:
-        return START_PCT
-    elif val == -START_PCT:
+        return start_pct
+    elif val == -start_pct:
         return 0
     elif val < 0:
         return val + STEP_PCT
@@ -403,11 +404,11 @@ def step_up(val: int) -> int:
         return min(100, val + STEP_PCT)
 
 
-def step_down(val: int) -> int:
+def step_down(val: int, start_pct: int = START_PCT) -> int:
     """Diminuisce la percentuale verso -100% passando per i multipli di 10."""
     if val == 0:
-        return -START_PCT
-    elif val == START_PCT:
+        return -start_pct
+    elif val == start_pct:
         return 0
     elif val > 0:
         return val - STEP_PCT
@@ -735,10 +736,10 @@ async def hub_ws_handler(request):
     return await ws_handler(request)
 
 
-def open_usb_stream(device, port, resolution):
+def open_usb_stream(device, port, resolution, capture_fps=4):
     return subprocess.Popen([
         "ustreamer", f"--device={device}", "--host=0.0.0.0", f"--port={port}",
-        f"--resolution={resolution}", "--desired-fps=4", "--format=mjpeg",
+        f"--resolution={resolution}", f"--desired-fps={capture_fps}", "--format=mjpeg",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -760,7 +761,7 @@ def usb1_video_sizes(device):
     return [size for size in VIDEO_SIZES if size == VIDEO_SIZES[0] or size in sizes]
 
 
-def restart_usb1(device, resolution):
+def restart_usb1(device, resolution, capture_fps):
     process = video_processes.get(8081)
     if process is not None and process.poll() is None:
         process.terminate()
@@ -769,7 +770,7 @@ def restart_usb1(device, resolution):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=2)
-    process = open_usb_stream(device, 8081, resolution)
+    process = open_usb_stream(device, 8081, resolution, capture_fps)
     video_processes[8081] = process
     time.sleep(0.35)
     if process.poll() is not None:
@@ -785,12 +786,13 @@ def usb1_snapshot_jpeg(payload):
 
 
 async def video_test_socket(request):
-    global usb1_resolution, usb1_configuring
+    global usb1_resolution, usb1_capture_fps, usb1_configuring
     ws = web.WebSocketResponse(protocols=(VIDEO_TEST_PROTOCOL,), max_msg_size=1024, heartbeat=10)
     await ws.prepare(request)
     device = usb_camera_devices[0] if usb_camera_devices else None
     sizes = await asyncio.to_thread(usb1_video_sizes, device) if device else []
     await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
+                        "capture_fps": usb1_capture_fps,
                         "presets": {key: values["label"] for key, values in CAMERA_IMAGE_PRESETS.items()} if device else {}})
     timeout = aiohttp.ClientTimeout(total=1.5)
     async with aiohttp.ClientSession(timeout=timeout) as client:
@@ -809,28 +811,41 @@ async def video_test_socket(request):
                     finally:
                         usb1_configuring = False
                 await ws.send_json({"type": "preset_result", **result})
-            elif command in sizes:
-                if usb1_configuring or (command != usb1_resolution and (
+            elif command in sizes or command.startswith("mode:"):
+                if command.startswith("mode:"):
+                    _, _, mode = command.partition(":")
+                    size, _, fps = mode.partition(":")
+                    if size not in sizes or fps not in ("4", "15"):
+                        await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
+                                            "capture_fps": usb1_capture_fps, "error": "Modalità USB 1 non disponibile."})
+                        continue
+                    capture_fps = int(fps)
+                else:
+                    size, capture_fps = command, usb1_capture_fps
+                changed = (size, capture_fps) != (usb1_resolution, usb1_capture_fps)
+                if usb1_configuring or (changed and (
                     teleop_owner is not None or web_replay.owns_motors or is_recording or filare_capture is not None
                 )):
                     await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
-                                        "error": "Ferma il Rover e termina guida e registrazione prima di cambiare risoluzione."})
+                                        "capture_fps": usb1_capture_fps,
+                                        "error": "Ferma il Rover e termina guida e registrazione prima di cambiare modalità video."})
                     continue
                 error = None
-                if command != usb1_resolution:
+                if changed:
                     usb1_configuring = True
                     try:
-                        await asyncio.to_thread(restart_usb1, device, command)
-                        usb1_resolution = command
+                        await asyncio.to_thread(restart_usb1, device, size, capture_fps)
+                        usb1_resolution, usb1_capture_fps = size, capture_fps
                     except (OSError, subprocess.SubprocessError):
-                        error = "Cambio risoluzione fallito."
+                        error = "Cambio modalità video fallito."
                         try:
-                            await asyncio.to_thread(restart_usb1, device, usb1_resolution)
+                            await asyncio.to_thread(restart_usb1, device, usb1_resolution, usb1_capture_fps)
                         except (OSError, subprocess.SubprocessError):
-                            error = "Cambio risoluzione fallito e USB 1 indisponibile."
+                            error = "Cambio modalità video fallito e USB 1 indisponibile."
                     finally:
                         usb1_configuring = False
-                await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution, "error": error})
+                await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
+                                    "capture_fps": usb1_capture_fps, "error": error})
             elif command == "frame":
                 try:
                     if usb1_configuring:
@@ -1174,18 +1189,19 @@ async def ws_handler(request, *, video_drive=False):
                                 }))
                             continue
 
+                        start_pct = VIDEO_DRIVE_LIMIT if video_drive else START_PCT
                         if cmd in ('w', 'arrowup'):
-                            pwr_sx = step_up(pwr_sx)
-                            pwr_dx = step_up(pwr_dx)
+                            pwr_sx = step_up(pwr_sx, start_pct)
+                            pwr_dx = step_up(pwr_dx, start_pct)
                         elif cmd in ('s', 'arrowdown'):
-                            pwr_sx = step_down(pwr_sx)
-                            pwr_dx = step_down(pwr_dx)
+                            pwr_sx = step_down(pwr_sx, start_pct)
+                            pwr_dx = step_down(pwr_dx, start_pct)
                         elif cmd in ('a', 'arrowleft'):
-                            pwr_sx = step_down(pwr_sx)
-                            pwr_dx = step_up(pwr_dx)
+                            pwr_sx = step_down(pwr_sx, start_pct)
+                            pwr_dx = step_up(pwr_dx, start_pct)
                         elif cmd in ('d', 'arrowright'):
-                            pwr_sx = step_up(pwr_sx)
-                            pwr_dx = step_down(pwr_dx)
+                            pwr_sx = step_up(pwr_sx, start_pct)
+                            pwr_dx = step_down(pwr_dx, start_pct)
                         elif cmd == '1':
                             pwr_sx = step_up(pwr_sx)
                         elif cmd == '2':
