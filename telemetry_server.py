@@ -315,7 +315,7 @@ async def handle_csi_stream(request):
 
 
 def apply_camera_image_preset(preset: str, devices=None) -> dict:
-    """Apply an allow-listed V4L2 image preset to both USB cameras."""
+    """Apply an allow-listed V4L2 image preset to the selected USB cameras."""
     settings = CAMERA_IMAGE_PRESETS.get(preset)
     if not settings:
         return {"ok": False, "preset": preset, "detail": "Preset non valido."}
@@ -790,14 +790,26 @@ async def video_test_socket(request):
     await ws.prepare(request)
     device = usb_camera_devices[0] if usb_camera_devices else None
     sizes = await asyncio.to_thread(usb1_video_sizes, device) if device else []
-    await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution})
+    await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
+                        "presets": {key: values["label"] for key, values in CAMERA_IMAGE_PRESETS.items()} if device else {}})
     timeout = aiohttp.ClientTimeout(total=1.5)
     async with aiohttp.ClientSession(timeout=timeout) as client:
         async for message in ws:
             if message.type != web.WSMsgType.TEXT:
                 continue
             command = message.data
-            if command in sizes:
+            if command.startswith("preset:"):
+                preset = command.removeprefix("preset:")
+                if usb1_configuring or teleop_owner is not None or web_replay.owns_motors:
+                    result = {"ok": False, "preset": preset, "detail": "Ferma il Rover prima di cambiare l’esposizione."}
+                else:
+                    usb1_configuring = True
+                    try:
+                        result = await asyncio.to_thread(apply_camera_image_preset, preset, [device] if device else [])
+                    finally:
+                        usb1_configuring = False
+                await ws.send_json({"type": "preset_result", **result})
+            elif command in sizes:
                 if usb1_configuring or (command != usb1_resolution and (
                     teleop_owner is not None or web_replay.owns_motors or is_recording or filare_capture is not None
                 )):
