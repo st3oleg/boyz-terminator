@@ -776,6 +776,14 @@ def restart_usb1(device, resolution):
         raise OSError("uStreamer non avviato")
 
 
+def usb1_snapshot_jpeg(payload):
+    # Le Emeet possono aggiungere padding V4L2 dopo il marcatore di fine JPEG.
+    end = payload.rfind(b"\xff\xd9", 2)
+    if not payload.startswith(b"\xff\xd8") or end < 0:
+        raise ValueError("JPEG USB 1 incompleto")
+    return bytes(payload[:end + 2])
+
+
 async def video_test_socket(request):
     global usb1_resolution, usb1_configuring
     ws = web.WebSocketResponse(protocols=(VIDEO_TEST_PROTOCOL,), max_msg_size=1024, heartbeat=10)
@@ -818,21 +826,24 @@ async def video_test_socket(request):
                     async with client.get("http://127.0.0.1:8081/snapshot") as response:
                         response.raise_for_status()
                         if response.headers.get("X-UStreamer-Online") != "true":
-                            raise ValueError("Camera offline")
-                        grab_time = response.headers.get("X-UStreamer-Grab-Timestamp")
-                        if grab_time is not None and not 0 <= time.monotonic() - float(grab_time) < 1:
-                            raise ValueError("Fotogramma scaduto sulla camera")
+                            raise ValueError("Camera USB 1 offline")
+                        grab_time = response.headers.get("X-UStreamer-Grab-Timestamp") or response.headers.get(
+                            "X-UStreamer-Grab-End-Time")
+                        send_time = response.headers.get("X-UStreamer-Send-Timestamp") or response.headers.get(
+                            "X-UStreamer-Send-Time")
+                        if grab_time and send_time and not 0 <= float(send_time) - float(grab_time) < 1:
+                            raise ValueError("Fotogramma USB 1 scaduto alla sorgente")
                         jpeg = bytearray()
                         async for chunk in response.content.iter_chunked(65536):
                             jpeg.extend(chunk)
                             if len(jpeg) > 2_000_000:
-                                raise ValueError("JPEG troppo grande")
-                        if not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9"):
-                            raise ValueError("JPEG incompleto")
-                    await asyncio.wait_for(ws.send_bytes(jpeg), timeout=1.5)
-                except (aiohttp.ClientError, ValueError, TimeoutError):
+                                raise ValueError("JPEG USB 1 troppo grande")
+                    await asyncio.wait_for(ws.send_bytes(usb1_snapshot_jpeg(jpeg)), timeout=1.5)
+                except ValueError as exc:
+                    await asyncio.wait_for(ws.send_json({"type": "frame_error", "error": str(exc)}), timeout=1.5)
+                except (aiohttp.ClientError, TimeoutError):
                     await asyncio.wait_for(ws.send_json({"type": "frame_error",
-                                                        "error": "Fotogramma USB 1 indisponibile."}), timeout=1.5)
+                                                        "error": "Timeout o errore di collegamento con USB 1."}), timeout=1.5)
     return ws
 
 
