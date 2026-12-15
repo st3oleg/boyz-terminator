@@ -332,6 +332,7 @@ def apply_camera_image_preset(preset: str, devices=None) -> dict:
     errors = []
     applied = 0
     applied_values = []
+    camera_values = []
     for index, device in enumerate(camera_devices[:2], start=1):
         try:
             limits = subprocess.run(
@@ -369,6 +370,8 @@ def apply_camera_image_preset(preset: str, devices=None) -> dict:
                     actual_gain = current_control_value(actual.stdout, "gain")
                 except (OSError, subprocess.TimeoutExpired):
                     actual_exposure = actual_gain = None
+                camera_values.append({"usb": index, "exposure_100us": actual_exposure, "gain": actual_gain,
+                                      "requested_exposure_100us": exposure, "requested_gain": gain})
                 if actual_exposure is not None and actual_gain is not None:
                     applied_values.append(f"USB {index}: exp {actual_exposure}, gain {actual_gain}")
                 else:
@@ -383,6 +386,7 @@ def apply_camera_image_preset(preset: str, devices=None) -> dict:
         "preset": preset,
         "label": settings["label"],
         "applied": applied,
+        "camera_values": camera_values,
         "detail": (
             "; ".join(errors) if errors else
             f"Preset {settings['label']} applicato a {applied} webcam: " + "; ".join(applied_values)
@@ -792,7 +796,7 @@ async def video_test_socket(request):
     device = usb_camera_devices[0] if usb_camera_devices else None
     sizes = await asyncio.to_thread(usb1_video_sizes, device) if device else []
     await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
-                        "capture_fps": usb1_capture_fps,
+                        "capture_fps": usb1_capture_fps, "diagnostics": True,
                         "presets": {key: values["label"] for key, values in CAMERA_IMAGE_PRESETS.items()} if device else {}})
     timeout = aiohttp.ClientTimeout(total=1.5)
     async with aiohttp.ClientSession(timeout=timeout) as client:
@@ -800,7 +804,11 @@ async def video_test_socket(request):
             if message.type != web.WSMsgType.TEXT:
                 continue
             command = message.data
-            if command.startswith("preset:"):
+            if command.startswith("ping:"):
+                nonce = command.removeprefix("ping:")
+                if 0 < len(nonce) <= 10 and nonce.isascii() and nonce.isdecimal():
+                    await ws.send_json({"type": "diagnostic_pong", "nonce": int(nonce)})
+            elif command.startswith("preset:"):
                 preset = command.removeprefix("preset:")
                 if usb1_configuring or teleop_owner is not None or web_replay.owns_motors:
                     result = {"ok": False, "preset": preset, "detail": "Ferma il Rover prima di cambiare l’esposizione."}
@@ -846,8 +854,10 @@ async def video_test_socket(request):
                         usb1_configuring = False
                 await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
                                     "capture_fps": usb1_capture_fps, "error": error})
-            elif command == "frame":
+            elif command in ("frame", "diagnostic_frame"):
                 try:
+                    started = time.monotonic()
+                    source_age_ms = None
                     if usb1_configuring:
                         raise ValueError("Risoluzione in aggiornamento")
                     async with client.get("http://127.0.0.1:8081/snapshot") as response:
@@ -858,14 +868,22 @@ async def video_test_socket(request):
                             "X-UStreamer-Grab-End-Time")
                         send_time = response.headers.get("X-UStreamer-Send-Timestamp") or response.headers.get(
                             "X-UStreamer-Send-Time")
-                        if grab_time and send_time and not 0 <= float(send_time) - float(grab_time) < 1:
-                            raise ValueError("Fotogramma USB 1 scaduto alla sorgente")
+                        if grab_time and send_time:
+                            age = float(send_time) - float(grab_time)
+                            if not 0 <= age < 1:
+                                raise ValueError("Fotogramma USB 1 scaduto alla sorgente")
+                            source_age_ms = round(age * 1000, 1)
                         jpeg = bytearray()
                         async for chunk in response.content.iter_chunked(65536):
                             jpeg.extend(chunk)
                             if len(jpeg) > 2_000_000:
                                 raise ValueError("JPEG USB 1 troppo grande")
-                    await asyncio.wait_for(ws.send_bytes(usb1_snapshot_jpeg(jpeg)), timeout=1.5)
+                    payload = usb1_snapshot_jpeg(jpeg)
+                    if command == "diagnostic_frame":
+                        await asyncio.wait_for(ws.send_json({"type": "frame_timing", "camera_age_at_snapshot_ms": source_age_ms,
+                                                            "rover_snapshot_ms": round((time.monotonic() - started) * 1000, 1)}),
+                                               timeout=1.5)
+                    await asyncio.wait_for(ws.send_bytes(payload), timeout=1.5)
                 except ValueError as exc:
                     await asyncio.wait_for(ws.send_json({"type": "frame_error", "error": str(exc)}), timeout=1.5)
                 except (aiohttp.ClientError, TimeoutError):
@@ -992,11 +1010,15 @@ async def ws_handler(request, *, video_drive=False):
                     cmd_data = json.loads(msg.data)
                     msg_type = cmd_data.get("type")
                     if video_drive and msg_type not in (
-                        "gcs_hold", "motor_step", "motor_turn", "motor_turn_keepalive", "release", "stop",
+                        "gcs_hold", "motor_step", "motor_turn", "motor_turn_keepalive", "release", "stop", "diagnostic_ping",
                     ):
                         continue
 
-                    if msg_type == "gcs_hold" and presence is not None:
+                    if msg_type == "diagnostic_ping" and video_drive:
+                        nonce = cmd_data.get("nonce")
+                        if type(nonce) is int and 0 <= nonce <= 9_999_999_999:
+                            await ws.send_json({"type": "diagnostic_pong", "nonce": nonce})
+                    elif msg_type == "gcs_hold" and presence is not None:
                         now = time.monotonic()
                         previous = presence.last_valid_at
                         presence.accept(cmd_data.get("challenge"), now)
