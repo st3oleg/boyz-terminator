@@ -1,0 +1,14 @@
+[Unit]
+Description=MediaMTX per la prova WebRTC del Rover
+Wants=tailscaled.service
+After=tailscaled.service
+
+[Service]
+Type=exec
+User=terminator
+WorkingDirectory=/home/terminator/Documents
+Environment=VIDEO_WEBRTC_ENCODER=x264enc
+ExecStart=/bin/bash deploy/video-webrtc/start.sh
+ExecStartPost=/usr/bin/timeout 12 /bin/bash -c 'until /usr/bin/curl --noproxy "*" -fs -o /dev/null --max-time 1 http://127.0.0.1:8889/usb1/; do /usr/bin/sleep 0.2; done'
+Restart=on-failure
+RestartSec=3s

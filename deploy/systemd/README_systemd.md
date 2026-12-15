@@ -12,5 +12,8 @@ Per l’avvio su richiesta leggi [terminator-rover.socket](terminator-rover.sock
 
 - [terminator-rover.service](terminator-rover.service)
 - [terminator-rover.socket](terminator-rover.socket)
+- [terminator-video-webrtc.socket](terminator-video-webrtc.socket) · Ingresso locale su richiesta per la prova WebRTC
+- [terminator-video-webrtc.service](terminator-video-webrtc.service) · Proxy verso MediaMTX
+- [terminator-mediamtx.service](terminator-mediamtx.service) · Server WebRTC con encoder software
 - [terminator-witmotion.service](terminator-witmotion.service)
 - [test-rover-socket.sh](test-rover-socket.sh)

@@ -1,0 +1,9 @@
+[Unit]
+Description=Proxy locale per MediaMTX
+Requires=terminator-video-webrtc.socket terminator-mediamtx.service
+After=terminator-video-webrtc.socket terminator-mediamtx.service
+
+[Service]
+Type=notify
+User=terminator
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:8889

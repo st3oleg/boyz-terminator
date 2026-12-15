@@ -1,0 +1,8 @@
+[Unit]
+Description=Ingresso locale per il video WebRTC del Rover
+
+[Socket]
+ListenStream=127.0.0.1:8890
+
+[Install]
+WantedBy=sockets.target

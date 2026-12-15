@@ -63,6 +63,8 @@ bash deploy/video-webrtc/start.sh
 
 Dal browser aprire **Hub dispositivi → Prova video WebRTC**. La pagina parte automaticamente a **640×480 e 30 fps**, applica **Sole forte** alla Emeet 1 e apre il player quando il Rover conferma la modalità. Modificando risoluzione o frequenza, il video riparte con i nuovi valori. La pagina riprova automaticamente se la configurazione fallisce, il collegamento cade o i fotogrammi si bloccano. **Chiudi e ripristina acquisizione** sospende i tentativi e riporta risoluzione e frequenza ai valori precedenti, se nessun altro li ha cambiati. **Riprendi video** riattiva la prova. Se hai aperto il player anche in un’altra scheda, chiudila per terminare il publisher. Il preset di esposizione usato per la prova rimane applicato.
 
+Il selettore **Luce Emeet 1** applica **Notturno+**, **Notturno**, **Bilanciato**, **Diurno** o **Sole forte** alla sola camera anteriore. Cambiare preset a Rover fermo durante la prova. Il player mantiene la sessione video e lo storico diagnostico registra il preset richiesto, quello confermato e i valori restituiti dalla camera.
+
 Il radiocomando si abilita con video aggiornato e Rover raggiungibile. Come in Autopilota, **W/S** cambiano il gradino di entrambi i motori e **Q/E** applicano gradini opposti alle due ruote. Da fermo ogni ruota parte da ±20%, poi cambia di 10 punti percentuali a pressione fino a ±100%. Il gradino resta attivo al rilascio. **A/D** applicano una correzione progressiva fino a ±5 punti alle due ruote in direzioni opposte, che si azzera al rilascio. **STOP**, **Spazio** e **Esc** fermano il Rover. La perdita del focus, del video aggiornato o del collegamento ferma la trazione. Dopo la riconnessione serve una nuova pressione. In retromarcia verificare direttamente lo spazio dietro il Rover.
 
 La pagina mostra per ciascuna ruota il gradino nominale e il comando PWM in uscita dopo rampa, correzione e trim. Lo storico JSON registra le variazioni di questi valori.
@@ -70,6 +72,69 @@ La pagina mostra per ciascuna ruota il gradino nominale e il comando PWM in usci
 Lo **Storico diagnostico** esporta il JSON con RTT WebRTC, ping del radiocomando, FPS visualizzati, traffico H.264, jitter, pacchetti persi e impostazioni. Il percorso sottostante Tailscale si annota nel selettore. La stima da cattura a disegno compare solo se il browser fornisce il timestamp remoto. Il tempo da ricezione a disegno misura il tratto nel browser. Per una misura da camera a schermo usare il cronometro nell’inquadratura. [Metadati dei fotogrammi WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback)
 
 Se l’encoder selezionato automaticamente è `v4l2h264enc` ma GStreamer restituisce un errore, fermare MediaMTX con `Ctrl+C` e ripetere con `VIDEO_WEBRTC_ENCODER=x264enc bash deploy/video-webrtc/start.sh`. Il fallback usa x264 con `zerolatency` e senza B-frame. Il bitrate di prova è 1.000 kbit/s ed è configurabile con `VIDEO_WEBRTC_KBPS`. Verificare insieme qualità, CPU e latenza prima di passare a 1080p.
+
+### Recuperare il video dopo una perdita di connessione
+
+Il 15 dicembre 2026, dopo la riconnessione a Internet, il WebSocket di controllo rispondeva, mentre il player WebRTC andava in timeout. Lo snapshot di USB 1 rispondeva con HTTP 200, camera online e risoluzione 640×480. La connessione HTTP locale alla porta `8889` veniva accettata da MediaMTX (PID `10564`), ma il processo non restituiva dati. Il nuovo avvio falliva perché la porta RTSP locale `8554` era occupata. Tailscale Serve aveva già il proxy HTTPS `8443` attivo.
+
+Autopilota visualizza il flusso MJPEG di USB 1 sulla porta `8081`. GStreamer legge lo stesso flusso e pubblica su MediaMTX sulla porta `8554`. Due pagine aperte possono aumentare il traffico e condividono le impostazioni della camera. Per identificare chi occupa la porta RTSP locale, controllare il processo in ascolto.
+
+Sul Rover, a veicolo fermo, verificare i due listener e lo snapshot:
+
+```bash
+sudo ss -ltnp '( sport = :8554 or sport = :8889 )'
+curl --noproxy '*' -sS --max-time 5 -D - -o /dev/null http://127.0.0.1:8081/snapshot
+```
+
+Se la porta `8554` appartiene alla precedente istanza di MediaMTX, chiuderla con **Ctrl+C** nel terminale in cui è in primo piano. Se quel terminale è irraggiungibile, verificare il PID nel risultato di `ss` e inviare `SIGTERM` a quel processo. Se `8554` appartiene a un altro programma, identificarlo prima di intervenire. Quando le due porte sono libere, avviare una sola istanza:
+
+```bash
+cd /home/terminator/Documents &&
+bash deploy/video-webrtc/start.sh
+```
+
+Tenere aperto il terminale del processo. Da una seconda sessione, verificare che il player locale risponda con HTTP 200:
+
+```bash
+curl --noproxy '*' -sS --max-time 5 -o /dev/null -w 'MediaMTX HTTP %{http_code}\n' \
+  http://127.0.0.1:8889/usb1/
+```
+
+Nel caso del 15 dicembre, `SIGTERM` non ha liberato le porte. Il PID `10564` era ancora MediaMTX e `ps` mostrava lo stato `Sl+`. Dopo aver verificato il PID, `SIGKILL` ha liberato entrambe le porte. Il nuovo avvio ha confermato i listener RTSP su `8554`, HTTP su `8889` e ICE su `8189/UDP` all'indirizzo Tailscale del Rover.
+
+Dopo il riavvio, MediaMTX ha ricevuto le richieste WebRTC e ha lanciato GStreamer. L'encoder hardware `v4l2h264enc` ha restituito `Failed to process frame`, la pipeline è uscita con codice 1 e MediaMTX ha poi segnalato il timeout della sorgente `usb1`. I log del tentativo precedente riportano la stessa sequenza. La causa interna all'encoder resta da accertare.
+
+Per riprendere la prova a 640×480, fermare l'istanza in primo piano con **Ctrl+C** e rilanciarla con l'encoder software:
+
+```bash
+cd /home/terminator/Documents &&
+VIDEO_WEBRTC_ENCODER=x264enc bash deploy/video-webrtc/start.sh
+```
+
+L'operatore ha confermato il ritorno del video con `x264enc`. Come verifica successiva, interrompere brevemente la connessione del Rover a veicolo fermo e controllare che in **Prova video WebRTC** i fotogrammi tornino da soli. Usare lo storico JSON per misurare il tempo di ripresa e gli FPS effettivi dopo la riconnessione.
+
+### Avvio su richiesta dall’Hub
+
+Il link **Prova video WebRTC** apre la pagina sull’HP. Quando il player contatta la porta HTTPS `8443`, Tailscale Serve inoltra la richiesta al socket locale `8890`. La prima connessione avvia il proxy systemd e MediaMTX con `x264enc`. MediaMTX avvia GStreamer quando arriva una richiesta per la sorgente `usb1`. Il socket WebRTC è separato dal socket di Autopilota. [Proxy con attivazione via socket su Debian](https://manpages.debian.org/trixie/systemd/systemd-socket-proxyd.8.en.html)
+
+Installa la configurazione sul filesystem persistente con la protezione temporaneamente disattivata. Ferma l’eventuale MediaMTX manuale con **Ctrl+C** nel suo terminale. Da una sessione SSH sul Rover, dopo aver aggiornato il clone con le unità:
+
+```bash
+cd /home/terminator/Documents &&
+sudo install -m 644 deploy/systemd/terminator-mediamtx.service \
+  deploy/systemd/terminator-video-webrtc.{socket,service} /etc/systemd/system/ &&
+sudo systemctl daemon-reload &&
+sudo systemctl enable --now terminator-video-webrtc.socket &&
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8890
+```
+
+Riattiva la protezione e riavvia a Rover fermo. Prima di aprire il player, verifica che `terminator-video-webrtc.socket` sia in ascolto e che `terminator-mediamtx.service` sia inattivo. Apri **Prova video WebRTC** e verifica i fotogrammi a 640×480. Per controllare l’attivazione e il publisher, leggi il journal del boot:
+
+```bash
+sudo journalctl -b --no-pager -n 50 \
+  -u terminator-video-webrtc.socket -u terminator-video-webrtc.service \
+  -u terminator-mediamtx.service
+```
 
 ## 4. Misurare il riferimento RTP/MJPEG sulla LAN
 

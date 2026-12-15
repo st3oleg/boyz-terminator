@@ -87,6 +87,12 @@ La cattura di Autopilota `20261215-1250-27.9565178.mp4` dura 28,8 s ed è regist
 
 La prova successiva usa GStreamer con RTP/MJPEG come riferimento locale e MediaMTX con H.264/WebRTC per il browser. Rimane da verificare la latenza effettiva in LAN e da remoto, a parità di scena. [Guida alla prova video WebRTC](prova-video-webrtc.md)
 
+Dopo una perdita di connessione, USB 1 ha continuato a fornire snapshot a 640×480 e il WebSocket di controllo ha risposto. MediaMTX accettava la connessione locale sulla porta `8889` senza fornire una risposta HTTP. Il tentativo di riavvio ha trovato la porta RTSP `8554` occupata. La guida descrive come identificare il processo, riavviare una sola istanza e verificare il ritorno dei fotogrammi. [Recupero del video WebRTC](prova-video-webrtc.md#recuperare-il-video-dopo-una-perdita-di-connessione)
+
+### Prossimo passo per Autopilota
+
+Dopo aver verificato il recupero e la riconnessione in **Prova video WebRTC**, portare in **Autopilota** il player H.264/WebRTC della sola Emeet 1, con avvio automatico a 640×480 e riconnessione. Riutilizzare lo stesso MediaMTX e il percorso `usb1`. Per il primo confronto, aprire un solo flusso principale della Emeet 1 per volta e misurare latenza, FPS effettivi e traffico a parità di scena e preset. Conservare il percorso MJPEG come opzione di ripristino e lasciare ai collegamenti esistenti la gestione dei comandi e della telemetria. Il passaggio è pianificato per una prova successiva.
+
 ## Versioni Git discusse
 
 Il ramo aggiornato è `main`. Nel repository consultato durante la chat, `4109cad` (23 novembre 2026, 10:02 CET) è l'ultimo commit prima dei cinque preset: contiene soltanto Notturno, Bilanciato e Diurno. È una versione di prova storica, precedente anche alle pagine Video + Ping. L'operatore ha poi scelto di tornare al codice aggiornato, non di attribuire il problema di latenza alla versione.
