@@ -62,6 +62,14 @@ SCATTER_STREAM_ID = uuid4().hex
 imu = WitMotionReader()
 motors = None
 video_processes = {}
+VIDEO_TEST_PROTOCOL = "terminator-video-test-v1"
+VIDEO_DRIVE_PROTOCOL = "terminator-video-drive-v1"
+VIDEO_DRIVE_LIMIT = 40
+VIDEO_DRIVE_HOLD_S = 0.8
+VIDEO_SIZES = ("640x480", "1920x1080")
+usb1_resolution = VIDEO_SIZES[0]
+usb1_configuring = False
+video_drive_deadline = 0.0
 usb_camera_devices = []
 CSI_CAMERA_ENABLED = os.environ.get("CSI_CAMERA_ENABLED", "0").strip() == "1"
 csi_camera = CSICamera() if CSI_CAMERA_ENABLED else None
@@ -717,9 +725,115 @@ async def hub_ws_handler(request):
     hub_endpoint = os.environ.get("ROVER_HP_WEB_ORIGIN") or os.environ.get("ROVER_HUB_URL", "")
     if not hub_control_allowed(request.remote, request.headers.get("Origin"), hub_endpoint):
         raise web.HTTPForbidden()
-    if request.headers.get("Sec-WebSocket-Protocol") == REPLAY_PROTOCOL:
+    protocol = request.headers.get("Sec-WebSocket-Protocol")
+    if protocol == REPLAY_PROTOCOL:
         return await web_replay.handle(request)
+    if protocol == VIDEO_TEST_PROTOCOL:
+        return await video_test_socket(request)
+    if protocol == VIDEO_DRIVE_PROTOCOL:
+        return await ws_handler(request, video_drive=True)
     return await ws_handler(request)
+
+
+def open_usb_stream(device, port, resolution):
+    return subprocess.Popen([
+        "ustreamer", f"--device={device}", "--host=0.0.0.0", f"--port={port}",
+        f"--resolution={resolution}", "--desired-fps=4", "--format=mjpeg",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def usb1_video_sizes(device):
+    try:
+        formats = subprocess.check_output(
+            ["v4l2-ctl", f"--device={device}", "--list-formats-ext"], text=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return [VIDEO_SIZES[0]]
+    sizes = set()
+    mjpeg = False
+    for line in formats.splitlines():
+        entry = line.strip()
+        if entry.startswith("["):
+            mjpeg = "'MJPG'" in entry
+        elif mjpeg and entry.startswith("Size: Discrete "):
+            sizes.add(entry.split()[-1])
+    return [size for size in VIDEO_SIZES if size == VIDEO_SIZES[0] or size in sizes]
+
+
+def restart_usb1(device, resolution):
+    process = video_processes.get(8081)
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+    process = open_usb_stream(device, 8081, resolution)
+    video_processes[8081] = process
+    time.sleep(0.35)
+    if process.poll() is not None:
+        raise OSError("uStreamer non avviato")
+
+
+async def video_test_socket(request):
+    global usb1_resolution, usb1_configuring
+    ws = web.WebSocketResponse(protocols=(VIDEO_TEST_PROTOCOL,), max_msg_size=1024, heartbeat=10)
+    await ws.prepare(request)
+    device = usb_camera_devices[0] if usb_camera_devices else None
+    sizes = await asyncio.to_thread(usb1_video_sizes, device) if device else []
+    await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution})
+    timeout = aiohttp.ClientTimeout(total=1.5)
+    async with aiohttp.ClientSession(timeout=timeout) as client:
+        async for message in ws:
+            if message.type != web.WSMsgType.TEXT:
+                continue
+            command = message.data
+            if command in sizes:
+                if usb1_configuring or (command != usb1_resolution and (
+                    teleop_owner is not None or web_replay.owns_motors or is_recording or filare_capture is not None
+                )):
+                    await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution,
+                                        "error": "Ferma il Rover e termina guida e registrazione prima di cambiare risoluzione."})
+                    continue
+                error = None
+                if command != usb1_resolution:
+                    usb1_configuring = True
+                    try:
+                        await asyncio.to_thread(restart_usb1, device, command)
+                        usb1_resolution = command
+                    except (OSError, subprocess.SubprocessError):
+                        error = "Cambio risoluzione fallito."
+                        try:
+                            await asyncio.to_thread(restart_usb1, device, usb1_resolution)
+                        except (OSError, subprocess.SubprocessError):
+                            error = "Cambio risoluzione fallito e USB 1 indisponibile."
+                    finally:
+                        usb1_configuring = False
+                await ws.send_json({"type": "config", "sizes": sizes, "resolution": usb1_resolution, "error": error})
+            elif command == "frame":
+                try:
+                    if usb1_configuring:
+                        raise ValueError("Risoluzione in aggiornamento")
+                    async with client.get("http://127.0.0.1:8081/snapshot") as response:
+                        response.raise_for_status()
+                        if response.headers.get("X-UStreamer-Online") != "true":
+                            raise ValueError("Camera offline")
+                        grab_time = response.headers.get("X-UStreamer-Grab-Timestamp")
+                        if grab_time is not None and not 0 <= time.monotonic() - float(grab_time) < 1:
+                            raise ValueError("Fotogramma scaduto sulla camera")
+                        jpeg = bytearray()
+                        async for chunk in response.content.iter_chunked(65536):
+                            jpeg.extend(chunk)
+                            if len(jpeg) > 2_000_000:
+                                raise ValueError("JPEG troppo grande")
+                        if not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9"):
+                            raise ValueError("JPEG incompleto")
+                    await asyncio.wait_for(ws.send_bytes(jpeg), timeout=1.5)
+                except (aiohttp.ClientError, ValueError, TimeoutError):
+                    await asyncio.wait_for(ws.send_json({"type": "frame_error",
+                                                        "error": "Fotogramma USB 1 indisponibile."}), timeout=1.5)
+    return ws
 
 
 def teleop_watchdog_stop():
@@ -800,17 +914,18 @@ async def save_current_recording():
         record_save_in_progress = False
 
 
-async def ws_handler(request):
-    global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner
+async def ws_handler(request, *, video_drive=False):
+    global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner, video_drive_deadline
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
     global record_save_key, filare_capture
     global recorded_events, pwr_sx, pwr_dx, motor_trim_pct
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
 
-    ws = web.WebSocketResponse(max_msg_size=8_000_000, protocols=(GCS_PROTOCOL,))
+    protocol = VIDEO_DRIVE_PROTOCOL if video_drive else GCS_PROTOCOL
+    ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000, protocols=(protocol,))
     await ws.prepare(request)
-    presence = GcsPresence() if ws.ws_protocol == GCS_PROTOCOL else None
+    presence = GcsPresence() if ws.ws_protocol == protocol else None
     presence_task = None
     ws_clients.add(ws)
     camera_task = None
@@ -838,9 +953,21 @@ async def ws_handler(request):
                 try:
                     cmd_data = json.loads(msg.data)
                     msg_type = cmd_data.get("type")
+                    if video_drive and msg_type not in (
+                        "gcs_hold", "motor_step", "motor_turn", "motor_turn_keepalive", "release", "stop",
+                    ):
+                        continue
 
                     if msg_type == "gcs_hold" and presence is not None:
-                        presence.accept(cmd_data.get("challenge"), time.monotonic())
+                        now = time.monotonic()
+                        previous = presence.last_valid_at
+                        presence.accept(cmd_data.get("challenge"), now)
+                        if (video_drive and ws is teleop_owner and cmd_data.get("held") is True
+                                and presence.last_valid_at != previous and now < video_drive_deadline):
+                            video_drive_deadline = now + VIDEO_DRIVE_HOLD_S
+                    elif msg_type == "release" and video_drive:
+                        if ws is teleop_owner and not web_replay.owns_motors:
+                            stop_all_motors()
                     elif msg_type == "heartbeat":
                         if presence is None and ws is teleop_owner:
                             last_heartbeat = time.monotonic()
@@ -849,7 +976,7 @@ async def ws_handler(request):
                         direction = cmd_data.get("direction")
                         if type(direction) is not int or direction not in (-1, 0, 1):
                             continue
-                        if (msg_type == "motor_turn" and direction and web_replay.owner is not None
+                        if (not video_drive and msg_type == "motor_turn" and direction and web_replay.owner is not None
                                 and presence is not None and presence.is_fresh(time.monotonic())):
                             await pause_replay_for_gcs(ws)
                             continue
@@ -998,6 +1125,11 @@ async def ws_handler(request):
 
                     elif msg_type == "motor_step" and cmd_data.get("cmd", "").lower() not in (" ", "stop", "estop"):
                         cmd = cmd_data.get("cmd", "").lower()
+                        if video_drive and (usb1_configuring or web_replay.owns_motors
+                                            or (teleop_owner is not None and ws is not teleop_owner)
+                                            or cmd not in ("w", "s", "a", "d")):
+                            await ws.send_json({"type": "drive_blocked", "detail": "Trazione occupata o camera in configurazione."})
+                            continue
                         if web_replay.owns_motors:
                             if (web_replay.owner is not None and presence is not None
                                     and presence.is_fresh(time.monotonic())
@@ -1038,6 +1170,10 @@ async def ws_handler(request):
                         else:
                             continue
 
+                        if video_drive:
+                            pwr_sx = max(-VIDEO_DRIVE_LIMIT, min(VIDEO_DRIVE_LIMIT, pwr_sx))
+                            pwr_dx = max(-VIDEO_DRIVE_LIMIT, min(VIDEO_DRIVE_LIMIT, pwr_dx))
+                            video_drive_deadline = time.monotonic() + VIDEO_DRIVE_HOLD_S
                         if ws is not teleop_owner:
                             teleop_ramp.set_turn(0, time.monotonic())
                         teleop_owner = ws
@@ -1183,7 +1319,11 @@ async def watchdog_task():
         if web_replay.owns_motors or teleop_owner is None:
             continue
         tick = time.monotonic()
-        if teleop_owner.ws_protocol != GCS_PROTOCOL and tick - last_heartbeat > WATCHDOG_TIMEOUT:
+        if teleop_owner.ws_protocol == VIDEO_DRIVE_PROTOCOL and tick >= video_drive_deadline:
+            teleop_watchdog_stop()
+            continue
+        if (teleop_owner.ws_protocol not in (GCS_PROTOCOL, VIDEO_DRIVE_PROTOCOL)
+                and tick - last_heartbeat > WATCHDOG_TIMEOUT):
             teleop_watchdog_stop()
             continue
         outputs = teleop_ramp.output(tick)
@@ -1437,16 +1577,7 @@ async def on_startup(app):
             print("[WARN] Nessuna webcam USB rilevata per ustreamer.")
         for index, cam_dev in enumerate(usb_camera_devices, start=1):
             port = 8080 + index
-            cmd = [
-                "ustreamer",
-                f"--device={cam_dev}",
-                "--host=0.0.0.0",
-                f"--port={port}",
-                "--resolution=640x480",
-                "--desired-fps=4",
-                "--format=mjpeg"
-            ]
-            process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0])
             video_processes[port] = process
             time.sleep(0.2)
             if process.poll() is None:

@@ -1,0 +1,31 @@
+# Piano di prova per il rilevamento ostacoli
+
+## Obiettivo
+
+Misurare a quale distanza e con quale ritardo il Rover rileva persone e ostacoli nella corsia durante Riproduzione. Mostrare all’operatore il rilevamento sul fotogramma corrispondente e l’età del dato. Il caso prioritario è una persona ferma e distesa, da riprodurre con un manichino. L’ambito iniziale è diurno, con terreno visibile, senza taglio. Le prove iniziali producono misure e avvisi. La centratura nel filare e la mappa persistente seguono la prova di rilevamento. [Analisi dei gap e configurazione dei sensori](gap-visione-lidar-fusione.md)
+
+## 1. Visione offline su Antenna
+
+Il Rover è spento. Partire dalle registrazioni archiviate sull’HP l’11 dicembre 2026, nelle quali una persona cammina davanti al Rover. Inventariare clip, camera, risoluzione, frequenza e timestamp disponibili. Conservare gli originali e lavorare su copie. Usare le tracce associate per ricostruire il contesto quando la sincronizzazione è documentata. Senza riferimenti misurati nella scena, riportare tempi e qualità del rilevamento senza stimare la distanza della persona.
+
+L’archivio HP riporta due acquisizioni con video `usb1`. La traccia `prova_1797001911_602351127b6d4bb384385b6f91b987ce.json` indica 544 fotogrammi. La traccia `prova2_1797002750_6008a05b94d24880bc5a76b4d2cc3b90.json` ne indica 530. La seconda acquisizione segnala anche un’interruzione del LiDAR negli ultimi 3 secondi. I valori vengono dai metadati delle tracce. La rotta video dell’HP inoltra la richiesta al Rover e con il Rover spento entrambe le richieste sono andate in timeout. Per iniziare offline servono copie dei file MKV accessibili senza il Rover. Risoluzione, tempi dei frame e contenuto delle clip vanno verificati sui video.
+
+Verificare architettura, versione Python, RAM, spazio disponibile e mount su Antenna. Registrare il commit e lo stato dei servizi prima della prova. Usare un checkout separato su un ramo sperimentale, con un ambiente Python locale e temporaneo. Mantenere attiva la protezione in scrittura, scelto un percorso compatibile con l’overlay e con lo spazio disponibile. Dopo la prova, salvare risultati e codice del ramo fuori dallo strato temporaneo, rimuovere l’ambiente di prova e confrontare mount e servizi con lo stato iniziale. Il riavvio di Antenna segue un accordo separato se serve a ripristinare lo strato temporaneo, perché interrompe il servizio Base.
+
+Usare OpenCV con un rilevatore YOLO leggero compatibile con ONNX. Riprodurre le clip offline e associare a ogni rilevamento numero di frame, tempo nella clip, riquadro, classe, confidenza e durata dell’inferenza. Registrare casi mancati e falsi positivi, oltre al carico su Antenna. Le clip di una persona in cammino sono il primo caso. Aggiungere prove a Rover fermo con un manichino in piedi e disteso, oggetti bassi e corsia libera a distanze misurate. Confrontare Emeet anteriore e OV5647 inclinata verso il terreno. Usare la Emeet posteriore quando si prova la retromarcia.
+
+## 2. Visione dal vivo e video WebSocket
+
+La prova del trasporto precede il rilevamento sul campo. Dall’Hub dispositivi dell’HP, il pulsante temporaneo **Prova video WS** apre una vista della sola Emeet 1, con selezione 640×480 o 1920×1080 verificata in MJPEG, 2 o 4 fps e misure dei JPEG. La pagina distanzia le richieste per contenere il traffico JPEG attorno a 100 KB/s. Il cambio risoluzione riavvia l’acquisizione USB 1 e coinvolge anche gli altri client di quella camera. Farlo a Rover fermo, con registrazione e Riproduzione terminate. La risoluzione scelta dura fino al cambio successivo o al riavvio del servizio Rover.
+
+Il radiocomando sperimentale riusa la mappatura Autopilota. W e S applicano i gradini avanti e indietro, Q ed E i gradini di rotazione, A e D correggono la direzione mentre il Rover si muove. Il comando nominale per lato è limitato a 40% prima di trim e correzione di sterzo. Il Rover interrompe il comando sperimentale se manca il rinnovo del tasto premuto per 0,8 s. La pagina rilascia la trazione se il video o il controllo non sono aggiornati, se perde il focus o se l’operatore rilascia il comando. Per la retromarcia l’operatore deve poter vedere direttamente dietro il Rover.
+
+Portare sul Raspberry del Rover il rilevatore verificato. Eseguire l’inferenza in un processo separato che riusa l’acquisizione esistente e preleva il fotogramma più recente. Tenere distinti frequenza di cattura, frequenza d’inferenza e frequenza video. Associare i risultati al frame originario.
+
+Aggiungere **Ostacoli con visione** accanto a **Torna a Gestione**. Aprire la vista di osservazione separatamente da Riproduzione, con il suo STOP accessibile. Per la prova usare un WebSocket video dedicato con JPEG binari, una camera alla volta e al massimo un frame in volo per client. Il client richiede un nuovo frame dopo aver gestito il precedente. Il Rover invia il più recente. La vista mostra camera, riquadri, confidenza ed età di video e rilevamenti. Provare 1080p a 2 e 4 fps quando la camera supporta quella modalità di cattura. Lasciare la supervisione e i comandi sul collegamento di Riproduzione.
+
+Con il Rover fermo, confrontare video spento, 2 fps e 4 fps con la rete esistente. Misurare ritardo da inquadratura a schermo, durata dell’inferenza, fps effettivi, MB/ora e risposte di presenza. Per valutare una prova in marcia, confrontare distanza di rilevamento, distanza percorsa durante il ritardo e spazio di arresto misurato. Gli arresti esistenti e la supervisione dell’operatore si applicano per tutta la sperimentazione. Un arresto automatico basato sui sensori richiede un collaudo dedicato e una protezione indipendente.
+
+## 3. LiDAR e fusione
+
+Aggiungere **Ostacoli LiDAR** con scansione 2D, età delle misure, distanza e posizione laterale dei punti nella corsia. Partire dalle scansioni locali del COIN-D6, poi provare la georeferenziazione con RTK e IMU. Il piano a circa 74 cm può passare sopra il manichino disteso. Mostrare gli avvisi di ciascun sensore anche quando l’altro non rileva lo stesso ostacolo. Per associare correttamente i rilevamenti, calibrare camera e LiDAR e sincronizzare i timestamp. Valutare la mappa dei filari dopo aver misurato la qualità delle scansioni e della posa.

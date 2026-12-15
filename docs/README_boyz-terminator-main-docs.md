@@ -21,6 +21,7 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 - [Video, telemetria e rete](video-telemetria-e-rete.md): camere USB/CSI, cinque preset, significato di PING e RTT, diagnosi di latenza e versioni Git discusse.
 - Collegamento BLE, acquisizione CSV e prova di ricarica sul Raspberry del rover. [WitMotion WT9011DCL](witmotion-wt9011dcl-raspberry.md)
 - [Visione, LiDAR e fusione sensori](gap-visione-lidar-fusione.md): configurazione riferita e funzioni ancora da progettare o verificare.
+- [Piano di prova per il rilevamento ostacoli](piano-prove-ostacoli.md): test statici su Antenna, visione in Riproduzione e successiva integrazione LiDAR.
 - [Piano di unificazione del rilievo](piano-unificazione-rilievo.md): proposta storica per GCS, Rover e Base, distinta dal software già implementato.
 
 ## Sintesi
