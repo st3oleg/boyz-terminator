@@ -6,7 +6,7 @@ Telemetry & Control Server - Terminator Rover
 - Logica di trazione progressiva: START_PCT 20%, STEP_PCT 10%
 - Watchdog della teleoperazione a 2.6 secondi per arresto motori
 - Registrazione tracce GPS su /home/terminator/Documents/missions/
-- Serve Mappa Live (index.html), Widget (impostazioni_widgets.html) e Autopilota FPV (autopilota.html)
+- Serve Mappa Live, i widget e l'ingresso alla Plancia HP
 """
 
 import sys
@@ -637,7 +637,25 @@ async def handle_widgets(request):
     return web.Response(text="File static/impostazioni_widgets.html non trovato!", status=404)
 
 
-async def handle_autopilota(request):
+async def handle_plancia(request):
+    hub_url = next(
+        (value for name in ("ROVER_HP_WEB_ORIGIN", "ROVER_MAP_HUB_URL", "ROVER_HUB_URL")
+         if (value := os.environ.get(name, "").strip())),
+        "",
+    )
+    try:
+        target = urlsplit(hub_url)
+    except ValueError:
+        target = None
+    if target and target.scheme == "https" and target.hostname and not target.username and not target.password:
+        raise web.HTTPFound(f"https://{target.netloc}/plancia.html")
+    return web.Response(
+        status=503, content_type="text/html",
+        text='<p>Indirizzo HTTPS dell’Hub non configurato.</p><a href="/automatico.html">Apri Automatico di recupero</a>',
+    )
+
+
+async def handle_automatico(request):
     file_path = os.path.join(STATIC_DIR, "autopilota.html")
     if os.path.exists(file_path):
         return web.FileResponse(file_path)
@@ -1095,7 +1113,7 @@ async def ws_handler(request, *, video_drive_protocol=None):
                         await ws.send_str(json.dumps({
                             "type": "automatico_takeover_result", "ok": ok,
                             "detail": ("Riproduzione fermata. Comandi disponibili." if ok else
-                                       "Trazione ancora occupata. Usa STOP e ricarica Automatico."),
+                                       "Trazione ancora occupata. Usa STOP e ricarica la pagina."),
                         }))
 
                     elif msg_type == "replay_history":
@@ -1513,7 +1531,7 @@ async def telemetry_broadcaster(app):
             "type": "telemetry",
             "timestamp": int(time.time() * 1000),
 
-            # Dati per autopilota.html
+            # Dati per la Plancia e per Automatico di recupero
             "gps": {
                 "lat": g_data["lat"],
                 "lon": g_data["lon"],
@@ -1807,7 +1825,8 @@ app.router.add_get('/index.html', handle_index)
 app.router.add_get('/vigneto.html', handle_vigneto)
 app.router.add_get('/registrazioni.html', handle_vigneto)
 app.router.add_get('/impostazioni_widgets.html', handle_widgets)
-app.router.add_get('/autopilota.html', handle_autopilota)
+app.router.add_get('/plancia.html', handle_plancia)
+app.router.add_get('/autopilota.html', handle_plancia)
 app.router.add_get('/riproduzione.html', handle_riproduzione)
 app.router.add_get('/riproduzione.js', handle_riproduzione_js)
 app.router.add_get('/api/replay/missions', handle_replay_missions)
@@ -1816,7 +1835,7 @@ app.router.add_post('/api/replay/selection', handle_replay_selection)
 app.router.add_get('/api/recordings/mission', handle_mission_download)
 app.router.add_get('/api/recordings/artifact/{kind}', handle_recording_artifact)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
-app.router.add_get('/automatico.html', handle_autopilota)
+app.router.add_get('/automatico.html', handle_automatico)
 app.router.add_get('/camera/usb1', handle_camera_view)
 app.router.add_get('/camera/usb2', handle_camera_view)
 app.router.add_get('/camera/csi', handle_camera_view)
@@ -1842,7 +1861,8 @@ if __name__ == '__main__':
     print("\n" + "=" * 60)
     print("   SERVER TELEMETRIA, VIDEO E CONTROLLO TERMINATOR ATTIVO")
     print("   Mappa Live:         http://100.73.187.83:8080")
-    print("   Autopilota:         http://100.73.187.83:8080/autopilota.html")
+    print("   Plancia:           http://100.73.187.83:8080/plancia.html")
+    print("   Recupero:          http://100.73.187.83:8080/automatico.html")
     print("   Video + Ping USB 1: http://100.73.187.83:8080/camera/usb1")
     print("   Video + Ping USB 2: http://100.73.187.83:8080/camera/usb2")
     if CSI_CAMERA_ENABLED:

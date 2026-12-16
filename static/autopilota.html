@@ -1224,7 +1224,7 @@
 
         window.addEventListener('DOMContentLoaded', () => {
             if (!automatico && config.sharedMap && config.hubWebOrigin && location.origin !== config.hubWebOrigin) {
-                location.replace(new URL('/autopilota.html', config.hubWebOrigin).href);
+                location.replace(new URL('/plancia.html', config.hubWebOrigin).href);
                 return;
             }
             if (automatico) {

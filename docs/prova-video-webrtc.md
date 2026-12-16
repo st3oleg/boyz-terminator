@@ -136,9 +136,9 @@ sudo journalctl -b --no-pager -n 50 \
   -u terminator-mediamtx.service
 ```
 
-## 4. Autopilota con più videocamere
+## 4. Plancia con più videocamere
 
-Autopilota usa WebRTC per le camere annunciate dal Rover. La principale usa il profilo 30 FPS all’apertura. Il menu consente di scegliere 2, 4, 15 o 30 FPS. Le altre camere mantengono le sessioni WebRTC a 2 FPS. Quando una camera passa in primo piano, soltanto i flussi che cambiano profilo vengono aperti di nuovo. La modalità Dettagliata mostra la risoluzione e la frequenza effettivamente visualizzata accanto al limite scelto.
+La pagina `/plancia.html` usa WebRTC per le camere annunciate dal Rover. La principale usa il profilo 30 FPS all’apertura. Il menu consente di scegliere 2, 4, 15 o 30 FPS. Le altre camere mantengono le sessioni WebRTC a 2 FPS. Quando una camera passa in primo piano, soltanto i flussi che cambiano profilo vengono aperti di nuovo. La modalità Dettagliata mostra la risoluzione e la frequenza effettivamente visualizzata accanto al limite scelto.
 
 Il Rover acquisisce le USB a 640×480 e chiede 30 FPS dopo l'avvio. Anche la CSI, se abilitata, chiede 640×480 a 30 FPS. I profili MediaMTX terminano in `-2`, `-4`, `-15` o `-30`. GStreamer scarta i JPEG in eccesso prima della decodifica e conserva una coda di un fotogramma. L’esposizione, la sorgente e il carico del Raspberry possono ridurre la cadenza effettiva. [Filtro videorate di GStreamer](https://gstreamer.freedesktop.org/documentation/videorate/index.html)
 

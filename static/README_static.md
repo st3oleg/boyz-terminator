@@ -10,7 +10,7 @@ Per grafici e campioni parti da [scatter_analysis.html](scatter_analysis.html). 
 
 ### File
 
-- [autopilota.html](autopilota.html)
+- [autopilota.html](autopilota.html) contiene Automatico di recupero, servito dal Rover su `/automatico.html`. La rotta `/plancia.html` apre la Plancia sull’HP.
 - [camera_view.html](camera_view.html)
 - [impostazioni_widgets.html](impostazioni_widgets.html)
 - [index.html](index.html)

@@ -21,10 +21,11 @@ python3 /home/terminator/Documents/telemetry_server.py
 Lascia aperto il terminale mentre usi il Rover. Per arrestare il server, premi `Ctrl+C` in quel terminale.
 
 - Mappa: `http://terminator.local:8080` oppure `http://<IP_DEL_RASPBERRY>:8080`
-- Autopilota/teleoperazione: `http://terminator.local:8080/autopilota.html`
+- Plancia: `http://terminator.local:8080/plancia.html` apre l'interfaccia sull'HP.
+- Recupero: `http://terminator.local:8080/automatico.html` apre la pagina locale con il video MJPEG.
 - Riproduzione traccia (validazione e anteprima, senza comando motori): `http://terminator.local:8080/riproduzione.html`
 
-Sostituisci `<IP_DEL_RASPBERRY>` con l'indirizzo LAN o Tailscale effettivo. Il pulsante **Autopilota** nell'index apre `autopilota.html`.
+Sostituisci `<IP_DEL_RASPBERRY>` con l'indirizzo LAN o Tailscale effettivo. Il pulsante **Plancia** in Mappa Live apre `plancia.html`.
 
 ## Avvio su richiesta dall'Hub
 
@@ -104,8 +105,8 @@ Il programma calcola la velocità dallo spostamento tra posizioni GNSS consecuti
 
 ## Registrazione filare con video e LiDAR
 
-1. Apri `automatico.html` sul Rover e seleziona la camera da registrare. Inserisci il nome del filare e premi **REC FILARE + VIDEO + LiDAR**. La camera registrata è quella selezionata all'avvio.
-2. Premi **Salva sessione**. Il Raspberry salva la traccia nella cartella delle missioni e gli allegati in `media/<id-sessione>/` al suo interno. La plancia segnala sensori mancanti, acquisizioni interrotte e file disponibili. Puoi usare di nuovo lo stesso nome per un secondo passaggio. Ogni sessione conserva il proprio JSON con lo stato RTK per punto.
+1. Apri `plancia.html` e seleziona la camera da registrare. Inserisci il nome del filare e premi **Video + LiDAR** nella barra REC. La camera registrata è quella selezionata all'avvio.
+2. Premi **Salva**. Il Raspberry salva la traccia nella cartella delle missioni e gli allegati in `media/<id-sessione>/` al suo interno. La plancia segnala sensori mancanti, acquisizioni interrotte e file disponibili. Puoi usare di nuovo lo stesso nome per un secondo passaggio. Ogni sessione conserva il proprio JSON con lo stato RTK per punto.
 3. Sull'HP apri **Registrazioni**, scegli il Rover e premi **Sincronizza nuove missioni**. Seleziona la missione e scarica gli allegati quando il Rover è raggiungibile. Il video è un file MKV con fotogrammi MJPEG riproducibile, per esempio, con VLC.
 
 Il Raspberry deve avere `ffmpeg` nel PATH del servizio Rover. FFmpeg salva il flusso locale MJPEG senza ricodificarlo. Il LiDAR COIN-D6 usa `/dev/ttyUSB0` a 230400 baud. Imposta `ROVER_LIDAR_PORT` nell'ambiente del servizio per scegliere un'altra porta, preferibilmente un link stabile in `/dev/serial/by-id/`. Chiudi la mappa diagnostica LiDAR prima della sessione per liberare la porta seriale.
