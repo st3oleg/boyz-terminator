@@ -33,7 +33,9 @@ if [[ ${1:-} == webrtc && "$path" != usb1 ]]; then
         usb1) stream=http://127.0.0.1:8081/stream ;;
         usb2) stream=http://127.0.0.1:8082/stream ;;
     esac
-    rate=('!' videorate drop-only=true "max-rate=$fps" '!' "image/jpeg,framerate=$fps/1")
+    # Il flusso multipart MJPEG può arrivare senza FPS dichiarati.
+    # Applica il limite sui fotogrammi decodificati prima dell'encoder H.264.
+    rate=('!' videorate drop-only=true "max-rate=$fps" '!' "video/x-raw,framerate=$fps/1")
     key_interval=$(( (fps + 1) / 2 ))
 fi
 
@@ -79,7 +81,7 @@ case ${1:-} in
         fi
         echo "Encoder WebRTC: $encoder · limite richiesto $bitrate kbit/s" >&2
         if [[ "$1" == check ]]; then exit 0; fi
-        exec gst-launch-1.0 -e "${source[@]}" "${rate[@]}" '!' jpegdec '!' videoconvert '!' video/x-raw,format=I420 \
+        exec gst-launch-1.0 -e "${source[@]}" '!' jpegdec "${rate[@]}" '!' videoconvert '!' video/x-raw,format=I420 \
             '!' "${encode[@]}" '!' video/x-h264,profile=baseline '!' h264parse config-interval=-1 \
             '!' rtspclientsink "location=rtsp://127.0.0.1:8554/$path" protocols=tcp
         ;;
