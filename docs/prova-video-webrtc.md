@@ -1,5 +1,22 @@
 # Prova video WebRTC della Emeet 1
 
+## Autopilota HP
+
+La pagina HP usa WHEP sulla porta HTTPS 8443 per la sola USB selezionata. Le miniature restano snapshot a 1 Hz e la CSI resta MJPEG. Gli endpoint sono `/usb1/whep` e `/usb2/whep`. La chiusura del lettore rilascia la sessione. MediaMTX mantiene il publisher per altri 500 ms senza lettori. Durante un cambio i processi possono quindi sovrapporsi brevemente. Chiudi gli altri lettori prima di misurare il carico.
+
+Aggiorna insieme il codice HP, il server Rover, i file in deploy/video-webrtc e l’unità terminator-mediamtx.service seguendo la procedura systemd sotto, a macchina ferma. Ricostruisci l’immagine HP. Verifica prima la configurazione Linux con `mediamtx --validate-conf deploy/video-webrtc/mediamtx.yml`. Il servizio video usa Nice=5 e x264enc con due thread. Non cambia la priorità del server di guida. La pagina non richiede riavvii delle webcam. La pagina di prova può cambiare la modalità di USB1, quindi evita prove contemporanee.
+
+Il processo uStreamer di entrambe le USB richiede 30 fps all’avvio. Anche la registrazione MJPEG e gli altri client della stessa sorgente possono ricevere più fotogrammi. Verifica spazio e carico di scrittura. Per ridurre il carico imposta `Environment=USB_START_FPS=15` nel servizio Rover. Per il ripristino usa `Environment=USB_START_FPS=4` e apri Autopilota con `?video=mjpeg`. Applica le modifiche al servizio solo a macchina ferma. Il parametro URL da solo cambia il trasporto, non la cattura.
+
+### Verifica senza trazione
+
+1. Con trazione fisicamente esclusa e nessun altro operatore collegato, controlla `http://127.0.0.1:8081/state` e `http://127.0.0.1:8082/state` dal Raspberry. Confronta captured_fps con i fotogrammi presentati nel browser.
+2. In Autopilota HP usa `?diagnostica=1` e abilita i messaggi di debug della console. Leggi fps, captureToDisplayMs (stima disponibile solo con timestamp del browser), comando nominale, trimmed_target_pct, ramp_base_pct, driver_left_pct, driver_right_pct e ritardo del risveglio della telemetria in ms. I valori driver sono comandi software. Non misurano il segnale elettrico. In Dry Run l’uscita è simulata.
+3. Sul Rover osserva `vmstat 1` e `top -b -d 1` per CPU e processi. Usa `journalctl -fu terminator-rover.service -o short-precise` per distinguere heartbeat_expired, websocket_closed e le scadenze dei protocolli di prova. Confronta gli orari con la telemetria. Per la latenza effettiva riprendi con una camera esterna un cronometro e la sua immagine sul display.
+4. Confronta una USB per volta e una registrazione con la baseline a 4 fps, prima di qualsiasi prova di movimento. Interrompi la verifica se il controllo si degrada. Un video assente non garantisce che il veicolo sia fermo.
+
+Test offline dalla radice con `python -B -m unittest discover -s tests -p test_autopilota_isolation.py`. Il test usa driver fittizio, heartbeat sintetici e tempo virtuale. Non collauda la pianificazione dei thread Linux, la rete, il PWM fisico o i 30 fps reali.
+
 ## Obiettivo
 
 Misurare la latenza da camera a schermo con **GStreamer e RTP/UDP** su una rete locale, poi confrontarla con **H.264 e WebRTC** nel browser. I 50 ms sono un obiettivo di prova in LAN. La modalità locale e quella WebRTC condividono la Emeet 1 e si provano una alla volta, a Rover fermo.
@@ -162,7 +179,7 @@ Se il video arriva a scatti per pacchetti fuori ordine, ripetere la prova aggiun
 
 Riprendere con la stessa camera un cronometro visibile. Filmare nello stesso campo il cronometro reale e il monitor. Misurare mediana e 95º percentile della differenza, FPS effettivi e scatti. Confrontare sulla stessa LAN **Autopilota**, **WS Compresso**, **RTP/MJPEG** e **WebRTC**, poi ripetere WebRTC su hotspot. Il PING di Autopilota riguarda la telemetria. Per WebRTC, prima della prova aprire `chrome://webrtc-internals` o `edge://webrtc-internals` e registrare percorso ICE selezionato, RTT, FPS decodificati e pacchetti persi.
 
-Per chiudere il servizio sperimentale, terminare MediaMTX con `Ctrl+C`. Per ripristinare la camera dopo la prova RTP, scegliere di nuovo la modalità 640×480 con acquisizione a 4 fps da **Prova video WS** oppure riavviare `terminator-rover.service` a Rover fermo. Per rimuovere l’indirizzo HTTPS sperimentale:
+Per chiudere il servizio sperimentale, terminare MediaMTX con `Ctrl+C`. Per ripristinare la camera dopo la prova RTP, scegliere di nuovo la modalità 640×480 con acquisizione a 4 fps da **Prova video WS** oppure riavviare `terminator-rover.service` con `USB_START_FPS=4` a Rover fermo. Per rimuovere l’indirizzo HTTPS sperimentale:
 
 ```bash
 sudo tailscale serve --https=8443 off

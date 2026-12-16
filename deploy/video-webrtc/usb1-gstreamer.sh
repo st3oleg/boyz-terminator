@@ -17,7 +17,16 @@ if ! command -v gst-launch-1.0 >/dev/null || ! command -v gst-inspect-1.0 >/dev/
 fi
 
 # Legge la camera già aperta da uStreamer. La coda conserva il JPEG più recente.
-source=(souphttpsrc location=http://127.0.0.1:8081/stream is-live=true do-timestamp=true
+camera=usb1
+port=8081
+if [[ ${1:-} == webrtc ]]; then
+    case ${2:-usb1} in
+        usb1) ;;
+        usb2) camera=usb2; port=8082 ;;
+        *) echo "Camera non valida" >&2; exit 1 ;;
+    esac
+fi
+source=(souphttpsrc "location=http://127.0.0.1:$port/stream" is-live=true do-timestamp=true
     '!' multipartdemux '!' image/jpeg
     '!' queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream)
 
@@ -53,13 +62,13 @@ case ${1:-} in
         if [[ "$encoder" == v4l2h264enc ]]; then
             encode=(v4l2h264enc "extra-controls=controls,video_bitrate=$((bitrate * 1000)),repeat_sequence_header=1")
         else
-            encode=(x264enc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=15 "bitrate=$bitrate")
+            encode=(x264enc threads=2 tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=15 "bitrate=$bitrate")
         fi
         echo "Encoder WebRTC: $encoder · limite richiesto $bitrate kbit/s" >&2
         if [[ "$1" == check ]]; then exit 0; fi
         exec gst-launch-1.0 -e "${source[@]}" '!' jpegdec '!' videoconvert '!' video/x-raw,format=I420 \
             '!' "${encode[@]}" '!' video/x-h264,profile=baseline '!' h264parse config-interval=-1 \
-            '!' rtspclientsink location=rtsp://127.0.0.1:8554/usb1 protocols=tcp
+            '!' rtspclientsink "location=rtsp://127.0.0.1:8554/$camera" protocols=tcp
         ;;
-    *) echo "Uso: $0 check | webrtc | rtp-mjpeg IP_RICEVITORE [PORTA]" >&2; exit 1 ;;
+    *) echo "Uso: $0 check | webrtc [usb1|usb2] | rtp-mjpeg IP_RICEVITORE [PORTA]" >&2; exit 1 ;;
 esac

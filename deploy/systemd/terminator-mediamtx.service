@@ -5,6 +5,7 @@ After=tailscaled.service
 
 [Service]
 Type=exec
+Nice=5
 User=terminator
 WorkingDirectory=/home/terminator/Documents
 Environment=VIDEO_WEBRTC_ENCODER=x264enc

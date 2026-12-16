@@ -75,7 +75,8 @@ VIDEO_CAPTURE_FPS = (4, 15, 30)
 VIDEO_COMPACT_AVAILABLE = find_spec("PIL") is not None
 video_compression_lock = asyncio.Lock()
 usb1_resolution = VIDEO_SIZES[0]
-usb1_capture_fps = 4
+USB_START_FPS = {"4": 4, "15": 15, "30": 30}.get(os.environ.get("USB_START_FPS"), 30)
+usb1_capture_fps = USB_START_FPS
 usb1_configuring = False
 video_drive_deadline = 0.0
 usb_camera_devices = []
@@ -918,12 +919,13 @@ async def video_test_socket(request):
     return ws
 
 
-def teleop_watchdog_stop():
+def teleop_watchdog_stop(reason):
     global last_motor_command, last_motor_command_timestamp
     stop_all_motors()
     last_motor_command = "watchdog_stop"
     last_motor_command_timestamp = time.time()
     _record_motor_event("watchdog_stop")
+    print(f"[GCS] watchdog_stop {reason}", flush=True)
 
 
 async def supervise_gcs(ws, presence):
@@ -931,7 +933,7 @@ async def supervise_gcs(ws, presence):
         while not ws.closed:
             now = time.monotonic()
             if ws is teleop_owner and not web_replay.owns_motors and not presence.is_fresh(now):
-                teleop_watchdog_stop()
+                teleop_watchdog_stop("presence_expired")
             challenge = presence.issue(now)
             if challenge is not None:
                 await asyncio.wait_for(ws.send_json({"type": "gcs_presence", "challenge": challenge}),
@@ -939,7 +941,7 @@ async def supervise_gcs(ws, presence):
             await asyncio.sleep(GCS_PRESENCE_PERIOD_S)
     except Exception as exc:
         if ws is teleop_owner and not web_replay.owns_motors:
-            teleop_watchdog_stop()
+            teleop_watchdog_stop("presence_send_failed")
         print(f"[GCS] Invio presenza interrotto: {type(exc).__name__}", flush=True)
         await ws.close()
 
@@ -1394,6 +1396,7 @@ async def ws_handler(request, *, video_drive_protocol=None):
         ws_clients.discard(ws)
         if ws is teleop_owner and not web_replay.owns_motors:
             stop_all_motors()
+            print("[GCS] stop websocket_closed", flush=True)
         tasks = [task for task in (camera_task, presence_task) if task is not None]
         for task in tasks:
             task.cancel()
@@ -1413,11 +1416,11 @@ async def watchdog_task():
         tick = time.monotonic()
         protocol = teleop_owner.ws_protocol
         if protocol in VIDEO_DRIVE_PROTOCOLS and tick >= video_drive_deadline:
-            teleop_watchdog_stop()
+            teleop_watchdog_stop("video_drive_hold_expired")
             continue
         if (protocol != GCS_PROTOCOL and protocol not in VIDEO_DRIVE_PROTOCOLS
                 and tick - last_heartbeat > WATCHDOG_TIMEOUT):
-            teleop_watchdog_stop()
+            teleop_watchdog_stop("heartbeat_expired")
             continue
         outputs = teleop_ramp.output(tick)
         if outputs != (driver_pwr_sx, driver_pwr_dx):
@@ -1437,7 +1440,9 @@ async def telemetry_broadcaster(app):
     """Invia a 5 Hz il payload unificato per la Mappa e per la dashboard FPV."""
     global last_recorded_fix_timestamp, replay_preview
     while True:
+        expected = time.monotonic() + 0.2
         await asyncio.sleep(0.2)
+        loop_delay_ms = round(max(0, time.monotonic() - expected) * 1000, 1)
 
         g_data = gps.get_data()
         i_data = imu.get_data()
@@ -1503,6 +1508,7 @@ async def telemetry_broadcaster(app):
         payload = {
             "type": "telemetry",
             "timestamp": int(time.time() * 1000),
+            "loop_delay_ms": loop_delay_ms,
 
             # Dati per autopilota.html
             "gps": {
@@ -1524,6 +1530,8 @@ async def telemetry_broadcaster(app):
                 "heading_deg": compass_heading(i_data, now),
             },
             "motors": {
+                "trimmed_target_pct": _trimmed_motor_outputs(pwr_sx, pwr_dx, motor_trim_pct) if teleop_owner is not None else None,
+                "ramp_base_pct": teleop_ramp.base_output if teleop_owner is not None else None,
                 # left/right_pct indicano i comandi nominali prima di trim e rampe.
                 "left_pct": pwr_sx,
                 "right_pct": pwr_dx,
@@ -1671,7 +1679,7 @@ async def on_startup(app):
             print("[WARN] Nessuna webcam USB rilevata per ustreamer.")
         for index, cam_dev in enumerate(usb_camera_devices, start=1):
             port = 8080 + index
-            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0])
+            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0], USB_START_FPS)
             video_processes[port] = process
             time.sleep(0.2)
             if process.poll() is None:

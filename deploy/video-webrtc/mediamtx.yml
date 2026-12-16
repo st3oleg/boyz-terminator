@@ -26,9 +26,17 @@ authInternalUsers:
         path: usb1
       - action: read
         path: usb1
+      - action: publish
+        path: usb2
+      - action: read
+        path: usb2
 
 paths:
   usb1:
     runOnDemand: bash ./usb1-gstreamer.sh webrtc
     runOnDemandStartTimeout: 15s
-    runOnDemandCloseAfter: 3s
+    runOnDemandCloseAfter: 500ms
+  usb2:
+    runOnDemand: bash ./usb1-gstreamer.sh webrtc usb2
+    runOnDemandStartTimeout: 15s
+    runOnDemandCloseAfter: 500ms
