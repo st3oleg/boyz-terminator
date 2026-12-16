@@ -145,7 +145,7 @@ python3 /home/terminator/Documents/tests/test_motori.py
 
 È un test diretto del driver Cytron: i tasti `W/S` comandano avanti/indietro, `A/D` la rotazione, `1/2` un motore alla volta, `T` avvia una sequenza automatica fino al 60%, `Spazio` porta i comandi a zero e `Q` esce. All'uscita lo script prova a riportare i motori al neutro.
 
-**Prima della prova**, solleva le ruote o immobilizza il veicolo, tieni libera l'area e scollega l'apparato di taglio. Nel file i commenti e le etichette indicano il motore sinistro su GPIO 19 e il destro su GPIO 23, ma le costanti effettivamente usate dal programma sono invertite (`PIN_SX = 23`, `PIN_DX = 19`). Verifica cablaggio e assegnazione dei pin sul Raspberry prima di alimentare i motori.
+**Prima della prova**, solleva le ruote o immobilizza il veicolo, tieni libera l'area e scollega l'apparato di taglio. Il driver e i test usano SX GPIO22 (pin fisico 15) e DX GPIO19 (pin fisico 35).
 
 ### Prova delle videocamere
 
