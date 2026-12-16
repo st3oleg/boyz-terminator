@@ -667,13 +667,6 @@ async def handle_automatico(request):
     return web.Response(text="File static/autopilota.html non trovato!", status=404)
 
 
-async def handle_autopilota2(request):
-    file_path = os.path.join(STATIC_DIR, "autopilota2.html")
-    if os.path.exists(file_path):
-        return web.FileResponse(file_path)
-    raise web.HTTPNotFound()
-
-
 async def handle_riproduzione(request):
     file_path = os.path.join(STATIC_DIR, "riproduzione.html")
     if os.path.exists(file_path):
@@ -1059,14 +1052,13 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
 
-    protocol = video_drive_protocol or GCS_PROTOCOL
+    protocol = None if trial_ramp else (video_drive_protocol or GCS_PROTOCOL)
     video_drive = protocol in VIDEO_DRIVE_PROTOCOLS
     limited_drive = protocol == VIDEO_DRIVE_PROTOCOL
-    ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000, protocols=(protocol,))
-    if trial_ramp and ws.can_prepare(request).protocol != GCS_PROTOCOL:
-        raise web.HTTPBadRequest(text="Autopilota2 richiede il protocollo GCS.")
+    ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000,
+                               protocols=(protocol,) if protocol else ())
     await ws.prepare(request)
-    presence = GcsPresence() if ws.ws_protocol == protocol else None
+    presence = GcsPresence() if protocol and ws.ws_protocol == protocol else None
     presence_task = None
     ws_clients.add(ws)
     camera_task = None
@@ -1909,7 +1901,7 @@ app.router.add_get('/api/recordings/mission', handle_mission_download)
 app.router.add_get('/api/recordings/artifact/{kind}', handle_recording_artifact)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
 app.router.add_get('/automatico.html', handle_automatico)
-app.router.add_get('/autopilota2.html', handle_autopilota2)
+app.router.add_get('/autopilota2.html', handle_automatico)
 app.router.add_get('/camera/usb1', handle_camera_view)
 app.router.add_get('/camera/usb2', handle_camera_view)
 app.router.add_get('/camera/csi', handle_camera_view)

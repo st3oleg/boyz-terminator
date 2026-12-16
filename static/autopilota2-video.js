@@ -20,7 +20,7 @@ function deleteSession(url) {
     if (url) fetch(url, {method: 'DELETE', keepalive: true, signal: AbortSignal.timeout(3000)}).catch(() => {});
 }
 
-export function watchCamera(video, endpoint, {onStatus, onFrame}) {
+function watchCamera(video, endpoint, onStatus) {
     let active = true;
     let session, retry;
 
@@ -53,11 +53,10 @@ export function watchCamera(video, endpoint, {onStatus, onFrame}) {
             current = session = {peer, controller, lastFrame: 0};
             current.startTimeout = setTimeout(() => reconnect(current, 'Avvio video scaduto · riprovo…'), 22000);
             peer.addTransceiver('video', {direction: 'recvonly'});
-            const observe = (now, frame) => {
+            const observe = now => {
                 if (session !== current) return;
                 if (!current.lastFrame) onStatus('');
                 current.lastFrame = now;
-                onFrame(now, frame.presentedFrames);
                 current.callback = video.requestVideoFrameCallback(observe);
             };
             peer.ontrack = ({streams, track}) => {
@@ -116,5 +115,24 @@ export function watchCamera(video, endpoint, {onStatus, onFrame}) {
         clearInterval(watchdog);
         document.removeEventListener('visibilitychange', visible);
         closeSession();
+    };
+}
+
+export function createCameraStreams(origin, mainVideo, showMainStatus) {
+    const players = new Map();
+    return feeds => {
+        for (const [key, player] of players) {
+            const feed = feeds.get(key);
+            if (feed?.video === player.video && feed.fps === player.fps) continue;
+            player.stop();
+            players.delete(key);
+        }
+        for (const [key, feed] of feeds) {
+            if (players.has(key)) continue;
+            const endpoint = new URL(`/${key}-${feed.fps}/whep`, origin);
+            endpoint.port = '8443';
+            const onStatus = feed.video === mainVideo ? showMainStatus : () => {};
+            players.set(key, {...feed, stop: watchCamera(feed.video, endpoint, onStatus)});
+        }
     };
 }
