@@ -16,6 +16,7 @@ import math
 from copy import copy
 import hmac
 import json
+import logging
 from uuid import uuid4
 import asyncio
 import time
@@ -936,12 +937,33 @@ async def video_test_socket(request):
     return ws
 
 
-def teleop_watchdog_stop():
+def stop_teleop_for_link(reason, *, presence=None, error=None, event="watchdog_stop"):
     global last_motor_command, last_motor_command_timestamp
+    stopped_at = time.monotonic()
+    protocol = teleop_owner.ws_protocol
+    previous_command = last_motor_command
+    before = _motor_diagnostics()
     stop_all_motors()
-    last_motor_command = "watchdog_stop"
-    last_motor_command_timestamp = time.time()
-    _record_motor_event("watchdog_stop")
+    if event == "watchdog_stop":
+        last_motor_command = event
+        last_motor_command_timestamp = time.time()
+        _record_motor_event(event)
+
+    report = {
+        "event": event,
+        "reason": reason,
+        "protocol": protocol or "legacy_heartbeat",
+        "previous_command": previous_command,
+        "before": before,
+        "after": _motor_diagnostics(),
+    }
+    if presence is not None:
+        report["presence"] = presence.diagnostics(stopped_at)
+    if protocol is None:
+        report["heartbeat_age_ms"] = round((stopped_at - last_heartbeat) * 1000)
+    if error is not None:
+        report["error"] = error
+    logging.getLogger(__name__).warning("[TELEOP] %s", json.dumps(report, separators=(",", ":")))
 
 
 async def supervise_gcs(ws, presence):
@@ -949,7 +971,7 @@ async def supervise_gcs(ws, presence):
         while not ws.closed:
             now = time.monotonic()
             if ws is teleop_owner and not web_replay.owns_motors and not presence.is_fresh(now):
-                teleop_watchdog_stop()
+                stop_teleop_for_link("gcs_presence_expired", presence=presence)
             challenge = presence.issue(now)
             if challenge is not None:
                 await asyncio.wait_for(ws.send_json({"type": "gcs_presence", "challenge": challenge}),
@@ -957,7 +979,7 @@ async def supervise_gcs(ws, presence):
             await asyncio.sleep(GCS_PRESENCE_PERIOD_S)
     except Exception as exc:
         if ws is teleop_owner and not web_replay.owns_motors:
-            teleop_watchdog_stop()
+            stop_teleop_for_link("presence_send_failed", presence=presence, error=type(exc).__name__)
         print(f"[GCS] Invio presenza interrotto: {type(exc).__name__}", flush=True)
         await ws.close()
 
@@ -1418,7 +1440,7 @@ async def ws_handler(request, *, video_drive_protocol=None):
     finally:
         ws_clients.discard(ws)
         if ws is teleop_owner and not web_replay.owns_motors:
-            stop_all_motors()
+            stop_teleop_for_link("websocket_closed", presence=presence, event="link_stop")
         tasks = [task for task in (camera_task, presence_task) if task is not None]
         for task in tasks:
             task.cancel()
@@ -1438,11 +1460,11 @@ async def watchdog_task():
         tick = time.monotonic()
         protocol = teleop_owner.ws_protocol
         if protocol in VIDEO_DRIVE_PROTOCOLS and tick >= video_drive_deadline:
-            teleop_watchdog_stop()
+            stop_teleop_for_link("video_drive_hold_expired")
             continue
         if (protocol != GCS_PROTOCOL and protocol not in VIDEO_DRIVE_PROTOCOLS
                 and tick - last_heartbeat > WATCHDOG_TIMEOUT):
-            teleop_watchdog_stop()
+            stop_teleop_for_link("heartbeat_expired")
             continue
         outputs = teleop_ramp.output(tick)
         if outputs != (driver_pwr_sx, driver_pwr_dx):
