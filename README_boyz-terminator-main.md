@@ -146,7 +146,40 @@ python3 /home/terminator/Documents/tests/test_motori.py
 
 È un test diretto del driver Cytron: i tasti `W/S` comandano avanti/indietro, `A/D` la rotazione, `1/2` un motore alla volta, `T` avvia una sequenza automatica fino al 60%, `Spazio` porta i comandi a zero e `Q` esce. All'uscita lo script prova a riportare i motori al neutro.
 
-**Prima della prova**, solleva le ruote o immobilizza il veicolo, tieni libera l'area e scollega l'apparato di taglio. Nel file i commenti e le etichette indicano il motore sinistro su GPIO 19 e il destro su GPIO 23, ma le costanti effettivamente usate dal programma sono invertite (`PIN_SX = 23`, `PIN_DX = 19`). Verifica cablaggio e assegnazione dei pin sul Raspberry prima di alimentare i motori.
+**Prima della prova**, solleva le ruote, tieni libera l'area e scollega l'apparato di taglio. Il test usa GPIO18 (pin fisico 12) per il motore sinistro e GPIO19 (pin fisico 35) per il motore destro. Verifica che il cablaggio corrisponda prima di alimentare il driver.
+
+#### Schema del connettore a 40 pin
+
+Nell'ultima prova, il motore sinistro su GPIO18 si arrestava a intervalli regolari. Il servizio Rover usa GPIO23 (pin fisico 16) per il sinistro e GPIO19 (pin fisico 35) per il destro. Lo spostamento del filo sinistro sul pin 16 resta da confermare sul mezzo. [Mapping del test](tests/test_motori.py) · [Mapping del servizio](modules/motor.py)
+
+I numeri al centro sono i pin fisici. `—` indica un GPIO senza uso documentato. `?` indica un bus o un collegamento da verificare prima di riusare i pin.
+
+```text
+Funzione lato dispari      Pin   Pin   Funzione lato pari
+──────────────────────────────────────────────────────────────
+3,3 V                       1     2    5 V
+GPIO2  I²C ?                3     4    5 V
+GPIO3  I²C ?                5     6    GND
+GPIO4  —                    7     8    GPIO14  GNSS TX (dal Pi)
+GND                         9    10    GPIO15  GNSS RX (al Pi)
+GPIO17 —                   11    12    GPIO18  SINISTRO nella prova · scatti
+GPIO27 —                   13    14    GND
+GPIO22 —                   15    16    GPIO23  SINISTRO nel servizio Rover
+3,3 V                      17    18    GPIO24  —
+GPIO10 SPI/UART4 ?         19    20    GND
+GPIO9  SPI/UART4 ?         21    22    GPIO25  —
+GPIO11 SPI/UART4 ?         23    24    GPIO8   SPI/UART4 ?
+GND                        25    26    GPIO7   SPI ?
+GPIO0  ID HAT              27    28    GPIO1   ID HAT
+GPIO5  —                   29    30    GND
+GPIO6  —                   31    32    GPIO12  —
+GPIO13 —                   33    34    GND
+GPIO19 DESTRO              35    36    GPIO16  —
+GPIO26 —                   37    38    GPIO20  —
+GND                        39    40    GPIO21  —
+```
+
+[Pinout ufficiale Raspberry Pi](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) · [Configurazione UART4](https://raw.githubusercontent.com/raspberrypi/firmware/master/boot/overlays/README#L5425)
 
 ### Prova delle videocamere
 
