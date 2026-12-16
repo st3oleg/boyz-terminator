@@ -74,6 +74,13 @@ Quando il watchdog interviene o cade il WebSocket mentre il client ha la trazion
 sudo journalctl -u terminator-rover.service --since today --no-pager | grep -F '[TELEOP]'
 ```
 
+Il journal registra anche i PWM con il prefisso `[PWM]`. `event=change` riporta ogni variazione della coppia mandata a `lgpio`, anche se dura meno di un ciclo di telemetria. `event=hold` ripete l'ultima coppia circa ogni secondo quando almeno un lato resta fuori dal neutro. `at` indica l'ora UTC del campione. `sx_us` e `dx_us` sono le durate degli impulsi comandati in microsecondi. **1500 µs** corrispondono al neutro. Il log osserva le richieste software al GPIO. La misura del segnale fisico richiede strumentazione sui pin.
+
+```bash
+sudo journalctl -u terminator-rover.service -n 0 -f -o short-iso \
+  | grep --line-buffered -E '\[(PWM|TELEOP)\]'
+```
+
 Il 2 dicembre l'operatore ha riportato le acquisizioni `cal_50_avanti`, `cal_50_indietro`, `cal_90_avanti` e `cal_90_indietro`. Ha osservato che il motore sinistro a volte restava fermo. Le acquisizioni vanno analizzate prima di cambiare il profilo e il gradino al 90% è fuori dal tetto del profilo attuale. Durante il passaggio al manuale dopo il giro ad anello, la causa individuata dall'operatore era la sicura fisica ancora inserita. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 
 Il **7 dicembre 2026** l'operatore ha osservato che sull'erba il Rover in genere resta fermo sotto **40% PWM**. Nei tratti di calibrazione sull'erba usa il **40%** come primo gradino da verificare. Il vecchio punto al **30%** è storico e non va usato come comando stabile di marcia su questo fondo. Registra se ciascun lato riesce a partire da fermo e a mantenere il moto. Annota eventuali stalli, slittamenti o variazioni del fondo.

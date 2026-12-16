@@ -20,7 +20,9 @@ import logging
 from uuid import uuid4
 import asyncio
 import time
+from collections import deque
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 import subprocess
@@ -95,6 +97,8 @@ base_state_task_handle = None
 rtcm_task_handle = None
 hub_reporter = None
 hub_task_handle = None
+pwm_trace_task_handle = None
+pwm_trace = deque(maxlen=512)
 
 # =========================================================================
 # PARAMETRI E STATO TRAZIONE (LOGICA TEST_MOTORI.PY)
@@ -1450,6 +1454,33 @@ async def ws_handler(request, *, video_drive_protocol=None):
 
 # --- TASKS DI BACKGROUND ---
 
+def write_pwm_trace(samples, event="change"):
+    logger = logging.getLogger(__name__)
+    for timestamp_ns, sequence, left_us, right_us in samples:
+        timestamp = datetime.fromtimestamp(timestamp_ns / 1_000_000_000, timezone.utc)
+        logger.warning("[PWM] at=%s event=%s seq=%d sx_us=%d dx_us=%d",
+                       timestamp.isoformat(timespec="milliseconds"), event, sequence, left_us, right_us)
+
+
+async def pwm_trace_task():
+    latest = None
+    next_hold = 0.0
+    while True:
+        now = time.monotonic()
+        if pwm_trace:
+            # Il driver accoda dal thread del server. Il journal viene scritto fuori dal ciclo di guida.
+            samples = list(pwm_trace)
+            pwm_trace.clear()
+            latest = samples[-1]
+            next_hold = now + 1.0
+            await asyncio.to_thread(write_pwm_trace, samples)
+        elif (latest is not None and now >= next_hold
+              and latest[2:] != (MotorDriver.NEUTRO_US, MotorDriver.NEUTRO_US)):
+            next_hold = now + 1.0
+            await asyncio.to_thread(write_pwm_trace, [(time.time_ns(), *latest[1:])], "hold")
+        await asyncio.sleep(0.2)
+
+
 async def watchdog_task():
     """Advance the teleoperation ramp only while its controller is present."""
     global driver_pwr_sx, driver_pwr_dx, teleop_owner
@@ -1721,7 +1752,7 @@ def hub_status_snapshot():
 async def on_startup(app):
     global motors, video_processes, usb_camera_devices, rtcm_task_handle
     global base_uplink_task_handle, base_state_task_handle
-    global hub_reporter, hub_task_handle
+    global hub_reporter, hub_task_handle, pwm_trace_task_handle
 
     app["base_http_session"] = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3))
     app["base_position"] = MANUAL_BASE_POSITION
@@ -1758,7 +1789,7 @@ async def on_startup(app):
 
     # 2. Inizializzazione Driver Motori MDDS30
     try:
-        motors = MotorDriver()
+        motors = MotorDriver(pwm_trace=pwm_trace)
     except Exception as e:
         print(f"[WARN] Impossibile avviare MotorDriver: {e}")
         motors = None
@@ -1769,6 +1800,8 @@ async def on_startup(app):
         rtcm_task_handle = asyncio.create_task(rtcm_client.run())
     base_uplink_task_handle = asyncio.create_task(rover_uplink_task(app))
     asyncio.create_task(watchdog_task())
+    if motors:
+        pwm_trace_task_handle = asyncio.create_task(pwm_trace_task())
     if BASE_API_URL:
         base_state_task_handle = asyncio.create_task(poll_base_position(app))
     asyncio.create_task(telemetry_broadcaster(app))
@@ -1801,9 +1834,9 @@ async def on_shutdown(app):
 async def on_cleanup(app):
     global motors, video_processes, rtcm_task_handle
     global base_uplink_task_handle, base_state_task_handle
-    global hub_reporter, hub_task_handle
+    global hub_reporter, hub_task_handle, pwm_trace_task_handle
 
-    tasks = (base_uplink_task_handle, base_state_task_handle, rtcm_task_handle, hub_task_handle)
+    tasks = (base_uplink_task_handle, base_state_task_handle, rtcm_task_handle, hub_task_handle, pwm_trace_task_handle)
     for task in tasks:
         if task:
             task.cancel()
@@ -1815,6 +1848,7 @@ async def on_cleanup(app):
     base_state_task_handle = None
     rtcm_task_handle = None
     hub_task_handle = None
+    pwm_trace_task_handle = None
     hub_reporter = None
 
     for process in video_processes.values():
@@ -1832,6 +1866,10 @@ async def on_cleanup(app):
     await app["base_http_session"].close()
     if motors:
         motors.close()
+    if pwm_trace:
+        samples = list(pwm_trace)
+        pwm_trace.clear()
+        await asyncio.to_thread(write_pwm_trace, samples)
     for client in list(ws_clients):
         await client.close()
 

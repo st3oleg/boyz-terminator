@@ -17,13 +17,16 @@ class MotorDriver:
     NEUTRO_US = 1500
     START_PCT = 20  # Spunto iniziale consigliato da fermo
 
-    def __init__(self, pin_sx: int = 22, pin_dx: int = 19, chip_num: int = 0):
+    def __init__(self, pin_sx: int = 22, pin_dx: int = 19, chip_num: int = 0, *, pwm_trace=None):
         self.pin_sx = pin_sx
         self.pin_dx = pin_dx
         self.chip_num = chip_num
         self.chip = None
         self.pct_sx = 0
         self.pct_dx = 0
+        self._pwm_trace = pwm_trace
+        self._last_traced_pwm = None
+        self._pwm_sequence = 0
 
         self._init_gpio()
 
@@ -57,6 +60,11 @@ class MotorDriver:
 
         lgpio.tx_servo(self.chip, self.pin_sx, us_sx, 50)
         lgpio.tx_servo(self.chip, self.pin_dx, us_dx, 50)
+
+        if self._pwm_trace is not None and (us_sx, us_dx) != self._last_traced_pwm:
+            self._pwm_sequence += 1
+            self._last_traced_pwm = (us_sx, us_dx)
+            self._pwm_trace.append((time.time_ns(), self._pwm_sequence, us_sx, us_dx))
 
     def drive(self, throttle: int, steering: int):
         """
