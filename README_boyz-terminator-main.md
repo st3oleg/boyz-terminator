@@ -150,7 +150,7 @@ python3 /home/terminator/Documents/tests/test_motori.py
 
 #### Schema del connettore a 40 pin
 
-Nella prova precedente, il motore sinistro su GPIO18 (pin fisico 12) si arrestava a intervalli regolari. Il filo del sinistro è stato spostato sul pin fisico 15.
+Nella prova precedente, il motore sinistro su GPIO18 (pin fisico 12) si arrestava a intervalli regolari. Dopo lo spostamento del filo su GPIO22 (pin fisico 15), l'operatore ha osservato molti meno scatti nel test da terminale. [Scheda trazione](docs/calibrazione/trazione-sicurezza.md#cablaggio-dei-motori)
 
 I numeri al centro sono i pin fisici. `—` indica un GPIO senza uso documentato. `?` indica un bus o un collegamento da verificare prima di riusare i pin.
 

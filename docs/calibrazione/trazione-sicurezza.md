@@ -1,5 +1,16 @@
 # Trazione, arresto e alimentazione
 
+## Cablaggio dei motori
+
+| Lato | GPIO BCM | Pin fisico Raspberry Pi |
+| --- | --- | --- |
+| Sinistro | 22 | 15 |
+| Destro | 19 | 35 |
+
+Il driver del Rover applica questo mapping ai comandi ricevuti dalla Plancia HP e da Autopilota. La guida da terminale usa lo stesso driver. Il test motori e la guida opzionale del registratore GPS usano la stessa coppia di pin. [Driver motori](../../modules/motor.py) · [Schema a 40 pin](../../README_boyz-terminator-main.md#schema-del-connettore-a-40-pin)
+
+Con il sinistro su GPIO18, l'operatore aveva osservato interruzioni cicliche del moto. Dopo lo spostamento su GPIO22, ha riportato molti meno scatti nel radiocomando da terminale.
+
 ## Trazione differenziale
 
 Il Cytron MDDS30 comanda i due lati. Le prove del 23 novembre forniscono un profilo sperimentale in avanti con campioni al **30%** e al **50%**. La carreggiata di **0,68 m** proviene dal modello e va verificata sul mezzo. I coefficienti della vecchia IMU usati in quelle prove si conservano come storico. [Calibrazione motori e tracce](../calibrazione-motori-e-tracce.md)
