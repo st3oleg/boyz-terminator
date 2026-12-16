@@ -35,7 +35,7 @@ MISSIONS_DIR = "/home/terminator/Documents/core/missions"
 EARTH_RADIUS = 6378137.0
 
 # Pinout Motori (per guida integrata opzionale)
-PIN_SX = 23
+PIN_SX = 22
 PIN_DX = 19
 START_PCT = 20
 STEP_PCT  = 10

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Test Diretto Cytron MDDS30 - INDEPENDENT BOTH (DIP: 00111111)
-- Motore SX -> GPIO 18 (Pin Fisico 12)
+- Motore SX -> GPIO 22 (Pin Fisico 15)
 - Motore DX -> GPIO 19 (Pin Fisico 35)
 Controllo a step quantizzati su multipli del 10% (0, 20, 30, 40... 100%).
 """
@@ -35,7 +35,7 @@ START_PCT = 20  # Primo gradino da fermo per vincere l'attrito (20%)
 STEP_PCT  = 10  # Incremento/decremento a ogni pressione tasto (10%)
 NEUTRO_US = 1500
 
-PIN_SX = 18  # Motore SX (Pin 12)
+PIN_SX = 22  # Motore SX (Pin 15)
 PIN_DX = 19  # Motore DX (Pin 35)
 
 # --- 1. RILEVAMENTO CLIENT IP PER IL MONITOR PING ---

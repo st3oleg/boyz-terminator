@@ -146,11 +146,11 @@ python3 /home/terminator/Documents/tests/test_motori.py
 
 È un test diretto del driver Cytron: i tasti `W/S` comandano avanti/indietro, `A/D` la rotazione, `1/2` un motore alla volta, `T` avvia una sequenza automatica fino al 60%, `Spazio` porta i comandi a zero e `Q` esce. All'uscita lo script prova a riportare i motori al neutro.
 
-**Prima della prova**, solleva le ruote, tieni libera l'area e scollega l'apparato di taglio. Il test usa GPIO18 (pin fisico 12) per il motore sinistro e GPIO19 (pin fisico 35) per il motore destro. Verifica che il cablaggio corrisponda prima di alimentare il driver.
+**Prima della prova**, solleva le ruote, tieni libera l'area e scollega l'apparato di taglio. Il test e il servizio Rover usano GPIO22 (pin fisico 15) per il motore sinistro e GPIO19 (pin fisico 35) per il motore destro. Verifica che il cablaggio corrisponda prima di alimentare il driver. [Mapping del test](tests/test_motori.py) · [Mapping del servizio](modules/motor.py)
 
 #### Schema del connettore a 40 pin
 
-Nell'ultima prova, il motore sinistro su GPIO18 si arrestava a intervalli regolari. Il servizio Rover usa GPIO23 (pin fisico 16) per il sinistro e GPIO19 (pin fisico 35) per il destro. Lo spostamento del filo sinistro sul pin 16 resta da confermare sul mezzo. [Mapping del test](tests/test_motori.py) · [Mapping del servizio](modules/motor.py)
+Nella prova precedente, il motore sinistro su GPIO18 (pin fisico 12) si arrestava a intervalli regolari. Il filo del sinistro è stato spostato sul pin fisico 15.
 
 I numeri al centro sono i pin fisici. `—` indica un GPIO senza uso documentato. `?` indica un bus o un collegamento da verificare prima di riusare i pin.
 
@@ -162,9 +162,9 @@ GPIO2  I²C ?                3     4    5 V
 GPIO3  I²C ?                5     6    GND
 GPIO4  —                    7     8    GPIO14  GNSS TX (dal Pi)
 GND                         9    10    GPIO15  GNSS RX (al Pi)
-GPIO17 —                   11    12    GPIO18  SINISTRO nella prova · scatti
+GPIO17 —                   11    12    GPIO18  ex sinistro · scatti
 GPIO27 —                   13    14    GND
-GPIO22 —                   15    16    GPIO23  SINISTRO nel servizio Rover
+GPIO22 SINISTRO            15    16    GPIO23  ex sinistro nel servizio
 3,3 V                      17    18    GPIO24  —
 GPIO10 SPI/UART4 ?         19    20    GND
 GPIO9  SPI/UART4 ?         21    22    GPIO25  —

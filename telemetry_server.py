@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Telemetry & Control Server - Terminator Rover
-- Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (campioni del servizio WT9011DCL), Motori MDDS30 (GPIO 23/19)
+- Hub centralizzato hardware: GPS (/dev/ttyS0), IMU (campioni del servizio WT9011DCL), Motori MDDS30 (GPIO 22/19)
 - Streaming video USB su porte 8081/8082 e CSI su /camera/csi/stream
 - Logica di trazione progressiva: START_PCT 20%, STEP_PCT 10%
 - Watchdog della teleoperazione a 2.6 secondi per arresto motori

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Modulo Controllo Motori Cytron MDDS30 - INDEPENDENT BOTH (DIP: 00111111)
-- RC1 (Motore SX) -> GPIO 23 (Pin Fisico 16)
-- RC2 (Motore DX) -> GPIO 19 (Pin Fisico 35)
+- Motore SX -> GPIO 22 (Pin Fisico 15)
+- Motore DX -> GPIO 19 (Pin Fisico 35)
 
 PWM RC standard a 50 Hz:
   1000 us = -100% (Retro max)
@@ -17,7 +17,7 @@ class MotorDriver:
     NEUTRO_US = 1500
     START_PCT = 20  # Spunto iniziale consigliato da fermo
 
-    def __init__(self, pin_sx: int = 23, pin_dx: int = 19, chip_num: int = 0):
+    def __init__(self, pin_sx: int = 22, pin_dx: int = 19, chip_num: int = 0):
         self.pin_sx = pin_sx
         self.pin_dx = pin_dx
         self.chip_num = chip_num
