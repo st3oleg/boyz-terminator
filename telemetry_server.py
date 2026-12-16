@@ -432,13 +432,13 @@ def step_down(val: int, start_pct: int = START_PCT) -> int:
         return max(-100, val - STEP_PCT)
 
 
-def apply_motor_speeds(sx: int, dx: int):
+def apply_motor_speeds(sx: int, dx: int, *, trial_ramp=None):
     """Set the nominal target and ramp the trimmed base command."""
     global pwr_sx, pwr_dx
     pwr_sx = _clamp_motor_pct(sx)
     pwr_dx = _clamp_motor_pct(dx)
     target = _trimmed_motor_outputs(pwr_sx, pwr_dx, motor_trim_pct)
-    teleop_ramp.retarget(target, time.monotonic())
+    teleop_ramp.retarget(target, time.monotonic(), trial=trial_ramp)
 
 
 def stop_all_motors():
@@ -665,6 +665,13 @@ async def handle_automatico(request):
     if os.path.exists(file_path):
         return web.FileResponse(file_path)
     return web.Response(text="File static/autopilota.html non trovato!", status=404)
+
+
+async def handle_autopilota2(request):
+    file_path = os.path.join(STATIC_DIR, "autopilota2.html")
+    if os.path.exists(file_path):
+        return web.FileResponse(file_path)
+    raise web.HTTPNotFound()
 
 
 async def handle_riproduzione(request):
@@ -1040,7 +1047,11 @@ async def save_current_recording():
         record_save_in_progress = False
 
 
-async def ws_handler(request, *, video_drive_protocol=None):
+async def autopilota2_ws_handler(request):
+    return await ws_handler(request, trial_ramp=True)
+
+
+async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner, video_drive_deadline
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
     global record_save_key, filare_capture
@@ -1052,6 +1063,8 @@ async def ws_handler(request, *, video_drive_protocol=None):
     video_drive = protocol in VIDEO_DRIVE_PROTOCOLS
     limited_drive = protocol == VIDEO_DRIVE_PROTOCOL
     ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000, protocols=(protocol,))
+    if trial_ramp and ws.can_prepare(request).protocol != GCS_PROTOCOL:
+        raise web.HTTPBadRequest(text="Autopilota2 richiede il protocollo GCS.")
     await ws.prepare(request)
     presence = GcsPresence() if ws.ws_protocol == protocol else None
     presence_task = None
@@ -1321,7 +1334,7 @@ async def ws_handler(request, *, video_drive_protocol=None):
                         last_heartbeat = time.monotonic()
                         if not is_dry_run and motors:
                             web_replay.invalidate_heading()
-                        apply_motor_speeds(pwr_sx, pwr_dx)
+                        apply_motor_speeds(pwr_sx, pwr_dx, trial_ramp=trial_ramp)
                         last_motor_command = cmd or "unknown"
                         last_motor_command_timestamp = time.time()
                         _record_motor_event("motor_step", cmd)
@@ -1896,6 +1909,7 @@ app.router.add_get('/api/recordings/mission', handle_mission_download)
 app.router.add_get('/api/recordings/artifact/{kind}', handle_recording_artifact)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
 app.router.add_get('/automatico.html', handle_automatico)
+app.router.add_get('/autopilota2.html', handle_autopilota2)
 app.router.add_get('/camera/usb1', handle_camera_view)
 app.router.add_get('/camera/usb2', handle_camera_view)
 app.router.add_get('/camera/csi', handle_camera_view)
@@ -1907,6 +1921,7 @@ app.router.add_get('/runtime-config.js', handle_runtime_config)
 
 # Rotta WebSocket
 app.router.add_get('/ws', ws_handler)
+app.router.add_get('/ws/autopilota2', autopilota2_ws_handler)
 app.router.add_get('/ws/hub', hub_ws_handler)
 
 # File statici
