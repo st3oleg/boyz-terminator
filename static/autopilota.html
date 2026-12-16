@@ -123,12 +123,10 @@
     <!-- SFONDO STREAMING VIDEO PRINCIPALE -->
     <div class="absolute inset-0 z-0 flex items-center justify-center bg-black">
         <img id="fpv-video" src="" alt="Camera Stream" class="w-full h-full object-contain aspect-video hidden" onerror="onStreamError()" />
-        <video id="fpv-webrtc" autoplay muted playsinline aria-label="Video principale"
-            class="w-full h-full object-contain aspect-video hidden opacity-0"></video>
         <div id="video-placeholder" class="text-center p-6 flex flex-col items-center gap-2">
             <span class="text-4xl animate-pulse">🤖</span>
             <div class="font-bold text-slate-300 text-sm">POSTAZIONE TERMINATOR FPV</div>
-            <p id="video-status" class="text-xs text-slate-500 font-mono">Connessione video in corso...</p>
+            <p class="text-xs text-slate-500 font-mono">Connessione video in corso...</p>
         </div>
     </div>
 
@@ -254,7 +252,7 @@
             <!-- Motore SX -->
             <div class="flex flex-col gap-1 text-[11px]">
                 <div class="flex justify-between font-bold">
-                    <span class="text-slate-300" title="GPIO22 · pin fisico 15">PWM SX</span>
+                    <span class="text-slate-300" title="GPIO 22">PWM SX</span>
                     <span id="pwr-sx-text" class="text-sky-300">+0%</span>
                 </div>
                 <div class="w-full bg-slate-900 h-2 rounded-full overflow-hidden flex">
@@ -267,7 +265,7 @@
             <!-- Motore DX -->
             <div class="flex flex-col gap-1 text-[11px]">
                 <div class="flex justify-between font-bold">
-                    <span class="text-slate-300" title="GPIO19 · pin fisico 35">PWM DX</span>
+                    <span class="text-slate-300" title="GPIO 19">PWM DX</span>
                     <span id="pwr-dx-text" class="text-sky-300">+0%</span>
                 </div>
                 <div class="w-full bg-slate-900 h-2 rounded-full overflow-hidden flex">
@@ -429,8 +427,7 @@
         let currentCameraPreset = localStorage.getItem('terminator-camera-preset') || 'balanced';
         if (!CAMERA_PRESET_KEYS.includes(currentCameraPreset)) currentCameraPreset = 'balanced';
         let ws = null;
-        const autopilota2 = location.pathname === '/autopilota2.html';
-        const automatico = autopilota2 || location.pathname === '/automatico.html';
+        const automatico = location.pathname === '/automatico.html';
         const directGcs = !config.sharedMap && !automatico;
         const gcsProtocol = 'terminator-gcs-v1';
         const gcsWarningDelayMs = 2000;
@@ -438,7 +435,7 @@
         let takeoverSocket = null;
         let currentMotorTrim = 0;
         let motorTrimStatusOverride = false;
-        let isDryRun;
+        let isDryRun = false;
         let isRecording = false;
         let canSaveRecord = false;
         let isSavingRecord = false;
@@ -519,7 +516,6 @@
         }
 
         function onStreamError() {
-            if (autopilota2) return;
             if (config.sharedMap && !config.roverHttpsOrigin) return;
             const fpvVideo = document.getElementById('fpv-video');
             const placeholder = document.getElementById('video-placeholder');
@@ -528,35 +524,6 @@
             setTimeout(() => {
                 initVideoStream();
             }, 2500);
-        }
-
-        let webRtcStreams;
-        let videoPageActive = true;
-
-        function showWebRtcStatus(message) {
-            document.getElementById('video-status').textContent = message;
-            document.getElementById('fpv-webrtc').classList.toggle('opacity-0', Boolean(message));
-            document.getElementById('video-placeholder').classList.toggle('hidden', !message);
-        }
-
-        function syncWebRtcVideo() {
-            const mainVideo = document.getElementById('fpv-webrtc');
-            webRtcStreams ??= import('/static/autopilota2-video.js?v=2').then(({createCameraStreams}) => {
-                const origin = config.roverHttpsOrigin || 'https://terminator.taildc6798.ts.net';
-                return createCameraStreams(origin, mainVideo, showWebRtcStatus);
-            });
-            webRtcStreams.then(sync => {
-                const feeds = new Map();
-                if (videoPageActive) {
-                    for (const key of Object.keys(CAMS)) {
-                        if (key === 'csi' && !csiEnabled) continue;
-                        const main = key === currentMainCam;
-                        const video = main ? mainVideo : document.getElementById(`thumb-${key}`);
-                        if (video) feeds.set(key, {video, fps: main ? 30 : 2});
-                    }
-                }
-                sync(feeds);
-            }).catch(() => showWebRtcStatus('Video WebRTC indisponibile'));
         }
 
         // --- WEBSOCKET TELEMETRIA & COMANDI ---
@@ -622,18 +589,14 @@
         function connectWebSocket() {
             const loc = window.location;
             const wsProtocol = loc.protocol === "https:" ? "wss://" : "ws://";
-            const wsPath = autopilota2 ? '/ws/autopilota2' : '/ws';
-            const wsUrl = !autopilota2 && config.sharedMap
-                ? new URL(wsPath, config.roverHttpsOrigin.replace(/^https:/, 'wss:')).href
-                : `${wsProtocol}${loc.host}${wsPath}`;
+            const wsUrl = config.sharedMap
+                ? new URL('/ws', config.roverHttpsOrigin.replace(/^https:/, 'wss:')).href
+                : `${wsProtocol}${loc.host}/ws`;
 
             const dot = document.getElementById('conn-dot');
             const statusTxt = document.getElementById('conn-status');
 
             csiEnabled = false;
-            takeoverComplete = !automatico;
-            isDryRun = undefined;
-            renderDryRun();
             ws = directGcs ? new WebSocket(wsUrl, gcsProtocol) : new WebSocket(wsUrl);
             let gcsWarningTimer;
 
@@ -660,9 +623,10 @@
                 statusTxt.className = "text-[10px] font-bold text-emerald-400";
                 if (directGcs) watchGcsLink();
                
+                ws.send(JSON.stringify({ type: "set_dry_run", enabled: isDryRun }));
                 ws.send(JSON.stringify({ type: "set_speed", speed: activeSpeed }));
                 sendCameraImagePreset();
-                if (!autopilota2) initVideoStream();
+                initVideoStream();
                 renderCamsSidebar();
             };
 
@@ -682,7 +646,7 @@
                         if (currentMainCam === "csi" && !csiEnabled) {
                             switchCamera("usb1");
                         } else if (csiEnabled) {
-                            if (!autopilota2 && currentMainCam === "csi") initVideoStream();
+                            if (currentMainCam === "csi") initVideoStream();
                             renderCamsSidebar();
                         }
                     }
@@ -729,10 +693,6 @@
 
                         // Motori MDDS30
                         if (data.motors) {
-                            if (typeof data.motors.dry_run === 'boolean' && data.motors.dry_run !== isDryRun) {
-                                isDryRun = data.motors.dry_run;
-                                renderDryRun();
-                            }
                             const sx = data.motors.driver_left_pct ?? data.motors.left_pct ?? 0;
                             const dx = data.motors.driver_right_pct ?? data.motors.right_pct ?? 0;
                             if (motorTrimSlider && !motorTrimSlider.matches(':active')) {
@@ -1047,25 +1007,19 @@
         });
 
         function toggleDryRun() {
-            if (!canStartMotorCommand() || typeof isDryRun !== 'boolean') return;
             clearMotorTurn();
             isDryRun = !isDryRun;
-            renderDryRun();
-            ws.send(JSON.stringify({ type: "set_dry_run", enabled: isDryRun }));
-        }
-
-        function renderDryRun() {
             const btn = document.getElementById('btn-arm');
             const txt = document.getElementById('arm-btn-text');
-            btn.disabled = typeof isDryRun !== 'boolean';
-            if (btn.disabled) {
-                txt.innerText = 'STATO MOTORI IN ATTESA';
-            } else if (isDryRun) {
+            if (isDryRun) {
                 btn.className = "px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-[10px] rounded-xl border border-amber-400 transition flex items-center gap-1 shadow-lg";
                 txt.innerText = "DRY-RUN (SIMULAZIONE)";
             } else {
                 btn.className = "px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] rounded-xl border border-emerald-400 transition flex items-center gap-1 shadow-lg";
                 txt.innerText = "MOTORI ARMATI";
+            }
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "set_dry_run", enabled: isDryRun }));
             }
         }
 
@@ -1191,9 +1145,7 @@
                     card.onclick = () => switchCamera(key);
                     card.innerHTML = `
                         <div class="w-full h-20 bg-black rounded-lg overflow-hidden relative">
-                            ${autopilota2
-                                ? `<video id="thumb-${key}" autoplay muted playsinline class="w-full h-full object-cover" aria-label="${CAMS[key].nome}"></video>`
-                                : `<img id="thumb-${key}" class="w-full h-full object-cover" alt="${CAMS[key].nome}">`}
+                            <img id="thumb-${key}" class="w-full h-full object-cover" alt="${CAMS[key].nome}">
                             <div class="absolute inset-0 bg-sky-600/30 opacity-0 hover:opacity-100 flex items-center justify-center font-bold text-[9px] text-white">PRIMO PIANO ↗</div>
                         </div>
                         <span class="text-[9px] font-bold text-slate-300 px-1 truncate">${CAMS[key].nome}</span>
@@ -1201,22 +1153,19 @@
                     sidebar.appendChild(card);
                 }
             });
-            if (autopilota2) syncWebRtcVideo();
         }
 
         async function switchCamera(camKey) {
             if (camKey === "csi" && !csiEnabled) return;
             currentMainCam = camKey;
-            if (!autopilota2) {
-                document.getElementById('fpv-video').classList.add('hidden');
-                document.getElementById('video-placeholder').classList.remove('hidden');
-                initVideoStream();
-            }
+            document.getElementById('fpv-video').classList.add('hidden');
+            document.getElementById('video-placeholder').classList.remove('hidden');
+            initVideoStream();
             renderCamsSidebar();
         }
 
         setInterval(() => {
-            if (autopilota2 || document.hidden || !ws || ws.readyState !== WebSocket.OPEN) return;
+            if (document.hidden || !ws || ws.readyState !== WebSocket.OPEN) return;
             Object.keys(CAMS).forEach(key => {
                 if (key === currentMainCam || (key === "csi" && !csiEnabled)) return;
                 const thumbnail = document.getElementById(`thumb-${key}`);
@@ -1274,13 +1223,8 @@
         }
 
         window.addEventListener('DOMContentLoaded', () => {
-            if (autopilota2) {
-                document.title = 'Autopilota 2 · Terminator';
-                document.getElementById('fpv-webrtc').classList.remove('hidden');
-                document.getElementById('video-placeholder').classList.add('absolute');
-            }
             if (!automatico && config.sharedMap && config.hubWebOrigin && location.origin !== config.hubWebOrigin) {
-                location.replace(new URL('/plancia.html', config.hubWebOrigin).href);
+                location.replace(new URL('/autopilota.html', config.hubWebOrigin).href);
                 return;
             }
             if (automatico) {
@@ -1291,24 +1235,12 @@
             configureMapLink();
             initTacticalMap();
             initCameraImagePreset();
-            if (!autopilota2 && config.sharedMap && !config.roverHttpsOrigin) {
+            if (config.sharedMap && !config.roverHttpsOrigin) {
                 document.getElementById('conn-status').innerText = 'HTTPS ROVER NON CONFIGURATO';
                 return;
             }
             connectWebSocket();
         });
-
-        if (autopilota2) {
-            window.addEventListener('pagehide', () => {
-                videoPageActive = false;
-                syncWebRtcVideo();
-            });
-            window.addEventListener('pageshow', event => {
-                if (!event.persisted) return;
-                videoPageActive = true;
-                syncWebRtcVideo();
-            });
-        }
     </script>
 </body>
 </html>

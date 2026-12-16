@@ -72,7 +72,7 @@ sudo journalctl -u terminator-rover.service --since today --no-pager | grep -F '
 
 ## Riprendere dopo un arresto
 
-Quando apri **Plancia** e la scheda è in primo piano, la pagina chiede al Rover di fermare Riproduzione e di rilasciare la trazione. Attendi **Comandi disponibili** prima di usare i comandi motore. Il passaggio lascia disponibile il punto di ripresa della missione, se già acquisito. L’indirizzo diretto `/automatico.html` sul Raspberry è disponibile per il recupero.
+Aprire `/automatico.html` sul Raspberry richiede lo stop della riproduzione e il rilascio della trazione. Attendi **Comandi disponibili** prima di usare i comandi motore. Il passaggio lascia disponibile il punto di ripresa della missione, se già acquisito.
 
 Dopo un arresto, **Riprendi traccia** usa l'ultimo avanzamento confermato. Il Rover verifica due nuovi FIX a motori fermi e calcola il raccordo dalla posa ferma confermata. Cerca un punto distante almeno 1 m dalla posa attuale, entro i successivi 3,2 m lungo la traccia. L'orientamento salvato resta utilizzabile se è recente e lo spostamento a fine arresto è compatibile con la direzione salvata. Se sposti il Rover oltre la finestra del punto salvato, usa **Aggancia da qui** dalla nuova posa. Se cade il WebSocket, **Collega Rover** recupera il punto di ripresa in memoria per un massimo di 10 minuti. Al settimo arresto automatico della stessa missione la pagina mostra un avviso.
 

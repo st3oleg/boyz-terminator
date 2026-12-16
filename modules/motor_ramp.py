@@ -40,13 +40,7 @@ class TeleopMotorRamp:
     def pending(self):
         return self.base.target is not None
 
-    def retarget(self, target, now, *, trial=None):
-        if trial is not None:
-            delay, duration = (0.1, 0.1) if trial else (0.15, 0.5)
-            if (self.base.delay_s, self.base.duration_s) != (delay, duration):
-                self.base.cancel()
-                self.base.delay_s = delay
-                self.base.duration_s = duration
+    def retarget(self, target, now):
         self.base.retarget(self.base_output, target, now)
 
     def set_turn(self, direction, now):

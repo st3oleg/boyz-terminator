@@ -52,22 +52,6 @@ class TeleopMotorRampTest(unittest.TestCase):
         self.assertEqual(self.ramp.output(0.40), (20, 20))
         self.assertEqual(self.ramp.output(0.65), (40, 40))
 
-    def test_trial_restarts_the_wait_then_ramps_in_100_ms(self):
-        self.assertEqual(self.ramp.output(1.0), (40, 40))
-        self.ramp.retarget((30, 30), 1.0, trial=True)
-        self.ramp.retarget((20, 20), 1.05, trial=True)
-        self.assertEqual(self.ramp.output(1.149), (40, 40))
-        self.assertEqual(self.ramp.output(1.20), (30, 30))
-        self.assertEqual(self.ramp.output(1.26), (20, 20))
-
-    def test_standard_command_resets_trial_timing_even_with_same_target(self):
-        self.ramp.output(1.0)
-        self.ramp.retarget((20, 20), 1.0, trial=True)
-        self.ramp.retarget((20, 20), 1.05, trial=False)
-        self.assertEqual(self.ramp.output(1.20), (40, 40))
-        self.assertEqual(self.ramp.output(1.45), (30, 30))
-        self.assertEqual(self.ramp.output(1.71), (20, 20))
-
     def test_right_turn_builds_over_500_ms_and_releases_in_100_ms(self):
         self.ramp.output(1.0)
         self.ramp.set_turn(1, 1.0)

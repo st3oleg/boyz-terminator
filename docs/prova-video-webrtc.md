@@ -136,19 +136,7 @@ sudo journalctl -b --no-pager -n 50 \
   -u terminator-mediamtx.service
 ```
 
-## 4. Plancia con più videocamere
-
-La pagina `/plancia.html` usa WebRTC per le camere annunciate dal Rover. La principale usa il profilo 30 FPS all’apertura. Il menu consente di scegliere 2, 4, 15 o 30 FPS. Le altre camere mantengono le sessioni WebRTC a 2 FPS. Quando una camera passa in primo piano, soltanto i flussi che cambiano profilo vengono aperti di nuovo. La modalità Dettagliata mostra la risoluzione e la frequenza effettivamente visualizzata accanto al limite scelto.
-
-Il Rover acquisisce le USB a 640×480 e chiede 30 FPS dopo l'avvio. Anche la CSI, se abilitata, chiede 640×480 a 30 FPS. I profili MediaMTX terminano in `-2`, `-4`, `-15` o `-30`. GStreamer conserva in coda un JPEG e applica il limite di frequenza dopo la decodifica, prima di codificare in H.264. Il log del 16 dicembre mostrava `not-negotiated` nei profili `usb1-30` e `usb2-2` quando il filtro FPS agiva sui JPEG. L’esposizione, la sorgente e il carico del Raspberry possono ridurre la cadenza effettiva. [Filtro videorate di GStreamer](https://gstreamer.freedesktop.org/documentation/videorate/index.html)
-
-Per aggiungere una camera, annunciarne l’identificatore, l’etichetta e il dispositivo nel messaggio `camera_config` e fornire la sorgente MJPEG locale a `/camera/<identificatore>/stream`. La plancia e i profili MediaMTX riusano lo stesso schema per ogni identificatore. Le USB esistenti continuano a fornire le sorgenti sulle porte locali 8081 e 8082. Il percorso `usb1` della pagina di prova rimane disponibile.
-
-Aggiornare i due repository. Sul Rover, con la trazione ferma e senza registrazioni o riproduzioni in corso, riavviare il servizio di telemetria per rileggere il catalogo e l'acquisizione. Se è in uso l'avvio su richiesta, riavviare anche il servizio MediaMTX, che rilegge la configurazione dei percorsi quando viene avviato. L’installazione delle unità esistenti può essere riutilizzata.
-
-Verificare a Rover fermo le camere contemporanee, i cambi di camera e di FPS e la riconnessione. Annotare FPS effettivi e carico del Raspberry, soprattutto con la CSI attiva e la registrazione video in corso. Controllare che la traccia GPS registrata e il percorso di Riproduzione compaiano sulla mappa quando presenti.
-
-## 5. Misurare il riferimento RTP/MJPEG sulla LAN
+## 4. Misurare il riferimento RTP/MJPEG sulla LAN
 
 Usare una sola destinazione video alla volta. Configurare la camera con la pagina WebRTC, poi chiudere la scheda senza ripristinare per mantenere la modalità richiesta durante il test RTP. MediaMTX chiude il publisher quando si disconnette l’ultimo lettore. Verificare sul Rover la risoluzione e la frequenza effettive:
 
@@ -170,7 +158,7 @@ bash deploy/video-webrtc/usb1-gstreamer.sh rtp-mjpeg 192.168.1.50 5000
 
 Se il video arriva a scatti per pacchetti fuori ordine, ripetere la prova aggiungendo `rtpjitterbuffer latency=30 drop-on-latency=true` prima di `rtpjpegdepay`. Registrare quel buffer come parametro della prova. [Buffer RTP GStreamer](https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html)
 
-## 6. Confrontare e ripristinare
+## 5. Confrontare e ripristinare
 
 Riprendere con la stessa camera un cronometro visibile. Filmare nello stesso campo il cronometro reale e il monitor. Misurare mediana e 95º percentile della differenza, FPS effettivi e scatti. Confrontare sulla stessa LAN **Autopilota**, **WS Compresso**, **RTP/MJPEG** e **WebRTC**, poi ripetere WebRTC su hotspot. Il PING di Autopilota riguarda la telemetria. Per WebRTC, prima della prova aprire `chrome://webrtc-internals` o `edge://webrtc-internals` e registrare percorso ICE selezionato, RTT, FPS decodificati e pacchetti persi.
 

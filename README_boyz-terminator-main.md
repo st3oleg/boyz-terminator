@@ -21,11 +21,10 @@ python3 /home/terminator/Documents/telemetry_server.py
 Lascia aperto il terminale mentre usi il Rover. Per arrestare il server, premi `Ctrl+C` in quel terminale.
 
 - Mappa: `http://terminator.local:8080` oppure `http://<IP_DEL_RASPBERRY>:8080`
-- Plancia: `http://terminator.local:8080/plancia.html` apre l'interfaccia sull'HP.
-- Recupero: `http://terminator.local:8080/automatico.html` apre la pagina locale con il video MJPEG.
+- Autopilota/teleoperazione: `http://terminator.local:8080/autopilota.html`
 - Riproduzione traccia (validazione e anteprima, senza comando motori): `http://terminator.local:8080/riproduzione.html`
 
-Sostituisci `<IP_DEL_RASPBERRY>` con l'indirizzo LAN o Tailscale effettivo. Il pulsante **Plancia** in Mappa Live apre `plancia.html`.
+Sostituisci `<IP_DEL_RASPBERRY>` con l'indirizzo LAN o Tailscale effettivo. Il pulsante **Autopilota** nell'index apre `autopilota.html`.
 
 ## Avvio su richiesta dall'Hub
 
@@ -105,8 +104,8 @@ Il programma calcola la velocità dallo spostamento tra posizioni GNSS consecuti
 
 ## Registrazione filare con video e LiDAR
 
-1. Apri `plancia.html` e seleziona la camera da registrare. Inserisci il nome del filare e premi **Video + LiDAR** nella barra REC. La camera registrata è quella selezionata all'avvio.
-2. Premi **Salva**. Il Raspberry salva la traccia nella cartella delle missioni e gli allegati in `media/<id-sessione>/` al suo interno. La plancia segnala sensori mancanti, acquisizioni interrotte e file disponibili. Puoi usare di nuovo lo stesso nome per un secondo passaggio. Ogni sessione conserva il proprio JSON con lo stato RTK per punto.
+1. Apri `automatico.html` sul Rover e seleziona la camera da registrare. Inserisci il nome del filare e premi **REC FILARE + VIDEO + LiDAR**. La camera registrata è quella selezionata all'avvio.
+2. Premi **Salva sessione**. Il Raspberry salva la traccia nella cartella delle missioni e gli allegati in `media/<id-sessione>/` al suo interno. La plancia segnala sensori mancanti, acquisizioni interrotte e file disponibili. Puoi usare di nuovo lo stesso nome per un secondo passaggio. Ogni sessione conserva il proprio JSON con lo stato RTK per punto.
 3. Sull'HP apri **Registrazioni**, scegli il Rover e premi **Sincronizza nuove missioni**. Seleziona la missione e scarica gli allegati quando il Rover è raggiungibile. Il video è un file MKV con fotogrammi MJPEG riproducibile, per esempio, con VLC.
 
 Il Raspberry deve avere `ffmpeg` nel PATH del servizio Rover. FFmpeg salva il flusso locale MJPEG senza ricodificarlo. Il LiDAR COIN-D6 usa `/dev/ttyUSB0` a 230400 baud. Imposta `ROVER_LIDAR_PORT` nell'ambiente del servizio per scegliere un'altra porta, preferibilmente un link stabile in `/dev/serial/by-id/`. Chiudi la mappa diagnostica LiDAR prima della sessione per liberare la porta seriale.
@@ -146,40 +145,7 @@ python3 /home/terminator/Documents/tests/test_motori.py
 
 È un test diretto del driver Cytron: i tasti `W/S` comandano avanti/indietro, `A/D` la rotazione, `1/2` un motore alla volta, `T` avvia una sequenza automatica fino al 60%, `Spazio` porta i comandi a zero e `Q` esce. All'uscita lo script prova a riportare i motori al neutro.
 
-**Prima della prova**, solleva le ruote, tieni libera l'area e scollega l'apparato di taglio. Il test e il servizio Rover usano GPIO22 (pin fisico 15) per il motore sinistro e GPIO19 (pin fisico 35) per il motore destro. Verifica che il cablaggio corrisponda prima di alimentare il driver. [Mapping del test](tests/test_motori.py) · [Mapping del servizio](modules/motor.py)
-
-#### Schema del connettore a 40 pin
-
-Nella prova precedente, il motore sinistro su GPIO18 (pin fisico 12) si arrestava a intervalli regolari. Dopo lo spostamento del filo su GPIO22 (pin fisico 15), l'operatore ha osservato molti meno scatti nel test da terminale. [Scheda trazione](docs/calibrazione/trazione-sicurezza.md#cablaggio-dei-motori)
-
-I numeri al centro sono i pin fisici. `—` indica un GPIO senza uso documentato. `?` indica un bus o un collegamento da verificare prima di riusare i pin.
-
-```text
-Funzione lato dispari      Pin   Pin   Funzione lato pari
-──────────────────────────────────────────────────────────────
-3,3 V                       1     2    5 V
-GPIO2  I²C ?                3     4    5 V
-GPIO3  I²C ?                5     6    GND
-GPIO4  —                    7     8    GPIO14  GNSS TX (dal Pi)
-GND                         9    10    GPIO15  GNSS RX (al Pi)
-GPIO17 —                   11    12    GPIO18  ex sinistro · scatti
-GPIO27 —                   13    14    GND
-GPIO22 SINISTRO            15    16    GPIO23  ex sinistro nel servizio
-3,3 V                      17    18    GPIO24  —
-GPIO10 SPI/UART4 ?         19    20    GND
-GPIO9  SPI/UART4 ?         21    22    GPIO25  —
-GPIO11 SPI/UART4 ?         23    24    GPIO8   SPI/UART4 ?
-GND                        25    26    GPIO7   SPI ?
-GPIO0  ID HAT              27    28    GPIO1   ID HAT
-GPIO5  —                   29    30    GND
-GPIO6  —                   31    32    GPIO12  —
-GPIO13 —                   33    34    GND
-GPIO19 DESTRO              35    36    GPIO16  —
-GPIO26 —                   37    38    GPIO20  —
-GND                        39    40    GPIO21  —
-```
-
-[Pinout ufficiale Raspberry Pi](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) · [Configurazione UART4](https://raw.githubusercontent.com/raspberrypi/firmware/master/boot/overlays/README#L5425)
+**Prima della prova**, solleva le ruote o immobilizza il veicolo, tieni libera l'area e scollega l'apparato di taglio. Il driver e i test usano SX GPIO22 (pin fisico 15) e DX GPIO19 (pin fisico 35).
 
 ### Prova delle videocamere
 

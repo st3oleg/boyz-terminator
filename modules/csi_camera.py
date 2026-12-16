@@ -52,7 +52,7 @@ class CSICamera:
         while not self._stop.is_set():
             command = [
                 self.command, "--camera", "0", "-t", "0", "--codec", "mjpeg",
-                "--width", "640", "--height", "480", "--framerate", "30",
+                "--width", "960", "--height", "540", "--framerate", "10",
                 "-n", "-o", "-",
             ]
             try:

@@ -64,22 +64,11 @@ La registrazione a 50% termina con uno `watchdog_stop`. L'operatore ha riferito 
 
 ## Ricavare una curva velocità/comando
 
-In **Plancia** sull'HP, la GCS risponde a una richiesta di presenza entro **1,5 s**. Il Rover controlla la presenza ogni **0,2 s** e azzera i comandi dopo oltre **4 s** dall'invio dell'ultima richiesta confermata, alla chiusura del WebSocket o se l'invio della richiesta supera **0,25 s**. **Vecchio Autopilota** (`/automatico.html` sul Rover) invia un heartbeat ogni **0,8 s**, con watchdog di **2,6 s**.
+In **Autopilota** aperto direttamente dall'indirizzo del Rover, la GCS risponde a una richiesta di presenza entro **1,5 s**. Il Rover controlla la presenza ogni **0,2 s** e azzera i comandi dopo oltre **4 s** dall'invio dell'ultima richiesta confermata, alla chiusura del WebSocket o se l'invio della richiesta supera **0,25 s**. La pagina mostra un avviso dopo **2 s** senza richieste. La plancia HP continua a inviare un heartbeat ogni **0,8 s**, con watchdog di **2,6 s**.
 
 Puoi tenere aperti Autopilota diretto e Riproduzione insieme. Se una traccia è in corso, il primo tasto di guida in Autopilota mette la corsa in pausa e azzera i comandi. Dopo la conferma, il tasto successivo comanda la guida manuale. Per ripartire, ferma il Rover e usa **Riprendi traccia** oppure **Aggancia da qui** se hai cambiato la posa.
 
-Quando il watchdog interviene o cade il WebSocket mentre il client ha la trazione, il Rover scrive una riga `[TELEOP]` nel journal, anche senza una registrazione attiva. La riga riporta il motivo, il protocollo, l'ultimo comando e i PWM comandati SX/DX prima e dopo l'arresto. Per GCS include le ultime **12 richieste** con età ed esito, oltre al tempo di risposta quando disponibile. Per il collegamento legacy include l'età dell'ultimo heartbeat. I PWM descrivono i comandi software. Durante una registrazione manuale, il JSON include anche `watchdog_stop` in `diagnostic_events`. [Diagnostica della supervisione in Riproduzione](riproduzione-traccia.md#controlli-di-arresto-dalla-pagina-hp)
-
-```bash
-sudo journalctl -u terminator-rover.service --since today --no-pager | grep -F '[TELEOP]'
-```
-
-Il journal registra anche i PWM con il prefisso `[PWM]`. `event=change` riporta ogni variazione della coppia mandata a `lgpio`, anche se dura meno di un ciclo di telemetria. `event=hold` ripete l'ultima coppia circa ogni secondo quando almeno un lato resta fuori dal neutro. `at` indica l'ora UTC del campione. `sx_us` e `dx_us` sono le durate degli impulsi comandati in microsecondi. **1500 µs** corrispondono al neutro. Il log osserva le richieste software al GPIO. La misura del segnale fisico richiede strumentazione sui pin.
-
-```bash
-sudo journalctl -u terminator-rover.service -n 0 -f -o short-iso \
-  | grep --line-buffered -E '\[(PWM|TELEOP)\]'
-```
+Se l'arresto scatta durante la registrazione manuale, il JSON include `watchdog_stop` in `diagnostic_events`. [Registrazioni di riproduzione](riproduzione-traccia.md#registrazioni-di-riproduzione)
 
 Il 2 dicembre l'operatore ha riportato le acquisizioni `cal_50_avanti`, `cal_50_indietro`, `cal_90_avanti` e `cal_90_indietro`. Ha osservato che il motore sinistro a volte restava fermo. Le acquisizioni vanno analizzate prima di cambiare il profilo e il gradino al 90% è fuori dal tetto del profilo attuale. Durante il passaggio al manuale dopo il giro ad anello, la causa individuata dall'operatore era la sicura fisica ancora inserita. [Codice 0 di inizio dicembre](codice-0-inizio-dicembre.md)
 

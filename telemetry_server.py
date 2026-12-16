@@ -6,7 +6,7 @@ Telemetry & Control Server - Terminator Rover
 - Logica di trazione progressiva: START_PCT 20%, STEP_PCT 10%
 - Watchdog della teleoperazione a 2.6 secondi per arresto motori
 - Registrazione tracce GPS su /home/terminator/Documents/missions/
-- Serve Mappa Live, i widget e l'ingresso alla Plancia HP
+- Serve Mappa Live (index.html), Widget (impostazioni_widgets.html) e Autopilota FPV (autopilota.html)
 """
 
 import sys
@@ -16,13 +16,10 @@ import math
 from copy import copy
 import hmac
 import json
-import logging
 from uuid import uuid4
 import asyncio
 import time
-from collections import deque
 from contextlib import ExitStack
-from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 import subprocess
@@ -78,7 +75,7 @@ VIDEO_CAPTURE_FPS = (4, 15, 30)
 VIDEO_COMPACT_AVAILABLE = find_spec("PIL") is not None
 video_compression_lock = asyncio.Lock()
 usb1_resolution = VIDEO_SIZES[0]
-usb1_capture_fps = 30
+usb1_capture_fps = 4
 usb1_configuring = False
 video_drive_deadline = 0.0
 usb_camera_devices = []
@@ -97,8 +94,6 @@ base_state_task_handle = None
 rtcm_task_handle = None
 hub_reporter = None
 hub_task_handle = None
-pwm_trace_task_handle = None
-pwm_trace = deque(maxlen=512)
 
 # =========================================================================
 # PARAMETRI E STATO TRAZIONE (LOGICA TEST_MOTORI.PY)
@@ -432,13 +427,13 @@ def step_down(val: int, start_pct: int = START_PCT) -> int:
         return max(-100, val - STEP_PCT)
 
 
-def apply_motor_speeds(sx: int, dx: int, *, trial_ramp=None):
+def apply_motor_speeds(sx: int, dx: int):
     """Set the nominal target and ramp the trimmed base command."""
     global pwr_sx, pwr_dx
     pwr_sx = _clamp_motor_pct(sx)
     pwr_dx = _clamp_motor_pct(dx)
     target = _trimmed_motor_outputs(pwr_sx, pwr_dx, motor_trim_pct)
-    teleop_ramp.retarget(target, time.monotonic(), trial=trial_ramp)
+    teleop_ramp.retarget(target, time.monotonic())
 
 
 def stop_all_motors():
@@ -642,25 +637,7 @@ async def handle_widgets(request):
     return web.Response(text="File static/impostazioni_widgets.html non trovato!", status=404)
 
 
-async def handle_plancia(request):
-    hub_url = next(
-        (value for name in ("ROVER_HP_WEB_ORIGIN", "ROVER_MAP_HUB_URL", "ROVER_HUB_URL")
-         if (value := os.environ.get(name, "").strip())),
-        "",
-    )
-    try:
-        target = urlsplit(hub_url)
-    except ValueError:
-        target = None
-    if target and target.scheme == "https" and target.hostname and not target.username and not target.password:
-        raise web.HTTPFound(f"https://{target.netloc}/plancia.html")
-    return web.Response(
-        status=503, content_type="text/html",
-        text='<p>Indirizzo HTTPS dell’Hub non configurato.</p><a href="/automatico.html">Apri Automatico di recupero</a>',
-    )
-
-
-async def handle_automatico(request):
+async def handle_autopilota(request):
     file_path = os.path.join(STATIC_DIR, "autopilota.html")
     if os.path.exists(file_path):
         return web.FileResponse(file_path)
@@ -941,33 +918,12 @@ async def video_test_socket(request):
     return ws
 
 
-def stop_teleop_for_link(reason, *, presence=None, error=None, event="watchdog_stop"):
+def teleop_watchdog_stop():
     global last_motor_command, last_motor_command_timestamp
-    stopped_at = time.monotonic()
-    protocol = teleop_owner.ws_protocol
-    previous_command = last_motor_command
-    before = _motor_diagnostics()
     stop_all_motors()
-    if event == "watchdog_stop":
-        last_motor_command = event
-        last_motor_command_timestamp = time.time()
-        _record_motor_event(event)
-
-    report = {
-        "event": event,
-        "reason": reason,
-        "protocol": protocol or "legacy_heartbeat",
-        "previous_command": previous_command,
-        "before": before,
-        "after": _motor_diagnostics(),
-    }
-    if presence is not None:
-        report["presence"] = presence.diagnostics(stopped_at)
-    if protocol is None:
-        report["heartbeat_age_ms"] = round((stopped_at - last_heartbeat) * 1000)
-    if error is not None:
-        report["error"] = error
-    logging.getLogger(__name__).warning("[TELEOP] %s", json.dumps(report, separators=(",", ":")))
+    last_motor_command = "watchdog_stop"
+    last_motor_command_timestamp = time.time()
+    _record_motor_event("watchdog_stop")
 
 
 async def supervise_gcs(ws, presence):
@@ -975,7 +931,7 @@ async def supervise_gcs(ws, presence):
         while not ws.closed:
             now = time.monotonic()
             if ws is teleop_owner and not web_replay.owns_motors and not presence.is_fresh(now):
-                stop_teleop_for_link("gcs_presence_expired", presence=presence)
+                teleop_watchdog_stop()
             challenge = presence.issue(now)
             if challenge is not None:
                 await asyncio.wait_for(ws.send_json({"type": "gcs_presence", "challenge": challenge}),
@@ -983,7 +939,7 @@ async def supervise_gcs(ws, presence):
             await asyncio.sleep(GCS_PRESENCE_PERIOD_S)
     except Exception as exc:
         if ws is teleop_owner and not web_replay.owns_motors:
-            stop_teleop_for_link("presence_send_failed", presence=presence, error=type(exc).__name__)
+            teleop_watchdog_stop()
         print(f"[GCS] Invio presenza interrotto: {type(exc).__name__}", flush=True)
         await ws.close()
 
@@ -1040,11 +996,7 @@ async def save_current_recording():
         record_save_in_progress = False
 
 
-async def autopilota2_ws_handler(request):
-    return await ws_handler(request, trial_ramp=True)
-
-
-async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
+async def ws_handler(request, *, video_drive_protocol=None):
     global last_heartbeat, is_dry_run, is_recording, has_unsaved_record, teleop_owner, video_drive_deadline
     global current_mission_name, recorded_points, last_recorded_fix_timestamp
     global record_save_key, filare_capture
@@ -1052,13 +1004,12 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
     global last_motor_command, last_motor_command_timestamp
     global replay_route, replay_mission, replay_preview
 
-    protocol = None if trial_ramp else (video_drive_protocol or GCS_PROTOCOL)
+    protocol = video_drive_protocol or GCS_PROTOCOL
     video_drive = protocol in VIDEO_DRIVE_PROTOCOLS
     limited_drive = protocol == VIDEO_DRIVE_PROTOCOL
-    ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000,
-                               protocols=(protocol,) if protocol else ())
+    ws = web.WebSocketResponse(max_msg_size=2048 if video_drive else 8_000_000, protocols=(protocol,))
     await ws.prepare(request)
-    presence = GcsPresence() if protocol and ws.ws_protocol == protocol else None
+    presence = GcsPresence() if ws.ws_protocol == protocol else None
     presence_task = None
     ws_clients.add(ws)
     camera_task = None
@@ -1076,14 +1027,7 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
                     break
 
     try:
-        cameras = [
-            {"id": f"usb{index}", "label": ("Anteriore", "Retro")[index - 1],
-             "device": f"USB {index}"}
-            for index in range(1, len(usb_camera_devices) + 1)
-        ]
-        if CSI_CAMERA_ENABLED:
-            cameras.append({"id": "csi", "label": "CSI", "device": "OV5647"})
-        await ws.send_json({"type": "camera_config", "csi_enabled": CSI_CAMERA_ENABLED, "cameras": cameras})
+        await ws.send_json({"type": "camera_config", "csi_enabled": CSI_CAMERA_ENABLED})
         if presence is not None:
             presence_task = asyncio.create_task(supervise_gcs(ws, presence))
         async for msg in ws:
@@ -1144,7 +1088,7 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
                         await ws.send_str(json.dumps({
                             "type": "automatico_takeover_result", "ok": ok,
                             "detail": ("Riproduzione fermata. Comandi disponibili." if ok else
-                                       "Trazione ancora occupata. Usa STOP e ricarica la pagina."),
+                                       "Trazione ancora occupata. Usa STOP e ricarica Automatico."),
                         }))
 
                     elif msg_type == "replay_history":
@@ -1326,7 +1270,7 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
                         last_heartbeat = time.monotonic()
                         if not is_dry_run and motors:
                             web_replay.invalidate_heading()
-                        apply_motor_speeds(pwr_sx, pwr_dx, trial_ramp=trial_ramp)
+                        apply_motor_speeds(pwr_sx, pwr_dx)
                         last_motor_command = cmd or "unknown"
                         last_motor_command_timestamp = time.time()
                         _record_motor_event("motor_step", cmd)
@@ -1449,7 +1393,7 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
     finally:
         ws_clients.discard(ws)
         if ws is teleop_owner and not web_replay.owns_motors:
-            stop_teleop_for_link("websocket_closed", presence=presence, event="link_stop")
+            stop_all_motors()
         tasks = [task for task in (camera_task, presence_task) if task is not None]
         for task in tasks:
             task.cancel()
@@ -1458,33 +1402,6 @@ async def ws_handler(request, *, video_drive_protocol=None, trial_ramp=False):
 
 
 # --- TASKS DI BACKGROUND ---
-
-def write_pwm_trace(samples, event="change"):
-    logger = logging.getLogger(__name__)
-    for timestamp_ns, sequence, left_us, right_us in samples:
-        timestamp = datetime.fromtimestamp(timestamp_ns / 1_000_000_000, timezone.utc)
-        logger.warning("[PWM] at=%s event=%s seq=%d sx_us=%d dx_us=%d",
-                       timestamp.isoformat(timespec="milliseconds"), event, sequence, left_us, right_us)
-
-
-async def pwm_trace_task():
-    latest = None
-    next_hold = 0.0
-    while True:
-        now = time.monotonic()
-        if pwm_trace:
-            # Il driver accoda dal thread del server. Il journal viene scritto fuori dal ciclo di guida.
-            samples = list(pwm_trace)
-            pwm_trace.clear()
-            latest = samples[-1]
-            next_hold = now + 1.0
-            await asyncio.to_thread(write_pwm_trace, samples)
-        elif (latest is not None and now >= next_hold
-              and latest[2:] != (MotorDriver.NEUTRO_US, MotorDriver.NEUTRO_US)):
-            next_hold = now + 1.0
-            await asyncio.to_thread(write_pwm_trace, [(time.time_ns(), *latest[1:])], "hold")
-        await asyncio.sleep(0.2)
-
 
 async def watchdog_task():
     """Advance the teleoperation ramp only while its controller is present."""
@@ -1496,11 +1413,11 @@ async def watchdog_task():
         tick = time.monotonic()
         protocol = teleop_owner.ws_protocol
         if protocol in VIDEO_DRIVE_PROTOCOLS and tick >= video_drive_deadline:
-            stop_teleop_for_link("video_drive_hold_expired")
+            teleop_watchdog_stop()
             continue
         if (protocol != GCS_PROTOCOL and protocol not in VIDEO_DRIVE_PROTOCOLS
                 and tick - last_heartbeat > WATCHDOG_TIMEOUT):
-            stop_teleop_for_link("heartbeat_expired")
+            teleop_watchdog_stop()
             continue
         outputs = teleop_ramp.output(tick)
         if outputs != (driver_pwr_sx, driver_pwr_dx):
@@ -1519,8 +1436,6 @@ async def watchdog_task():
 async def telemetry_broadcaster(app):
     """Invia a 5 Hz il payload unificato per la Mappa e per la dashboard FPV."""
     global last_recorded_fix_timestamp, replay_preview
-    displayed_route = ()
-    route_recipients = set()
     while True:
         await asyncio.sleep(0.2)
 
@@ -1589,7 +1504,7 @@ async def telemetry_broadcaster(app):
             "type": "telemetry",
             "timestamp": int(time.time() * 1000),
 
-            # Dati per la Plancia e per Automatico di recupero
+            # Dati per autopilota.html
             "gps": {
                 "lat": g_data["lat"],
                 "lon": g_data["lon"],
@@ -1627,11 +1542,7 @@ async def telemetry_broadcaster(app):
                 "can_save": has_unsaved_record and not record_save_in_progress,
                 "is_saving": record_save_in_progress,
                 "capture": filare_capture.status() if filare_capture is not None else None,
-                "points_count": len(recorded_points),
-                "last_point": (
-                    {"lat": recorded_points[-1]["lat"], "lon": recorded_points[-1]["lon"]}
-                    if recorded_points else None
-                ),
+                "points_count": len(recorded_points)
             },
             "replay": {
                 "mission": replay_mission,
@@ -1655,21 +1566,9 @@ async def telemetry_broadcaster(app):
             "rtcm": rtcm_client.snapshot()
         }
 
-        route = web_replay.owner.map_track if web_replay.owner is not None else ()
-        if route is not displayed_route:
-            displayed_route = route
-            route_recipients.clear()
-        route_recipients.intersection_update(ws_clients)
-        route_message = (
-            json.dumps({"type": "autopilot_route", "points": displayed_route})
-            if ws_clients - route_recipients else None
-        )
         raw_json = json.dumps(payload)
         for client in list(ws_clients):
             try:
-                if route_message is not None and client not in route_recipients:
-                    await client.send_str(route_message)
-                    route_recipients.add(client)
                 await client.send_str(raw_json)
             except Exception:
                 pass
@@ -1757,7 +1656,7 @@ def hub_status_snapshot():
 async def on_startup(app):
     global motors, video_processes, usb_camera_devices, rtcm_task_handle
     global base_uplink_task_handle, base_state_task_handle
-    global hub_reporter, hub_task_handle, pwm_trace_task_handle
+    global hub_reporter, hub_task_handle
 
     app["base_http_session"] = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3))
     app["base_position"] = MANUAL_BASE_POSITION
@@ -1772,7 +1671,7 @@ async def on_startup(app):
             print("[WARN] Nessuna webcam USB rilevata per ustreamer.")
         for index, cam_dev in enumerate(usb_camera_devices, start=1):
             port = 8080 + index
-            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0], usb1_capture_fps)
+            process = open_usb_stream(cam_dev, port, VIDEO_SIZES[0])
             video_processes[port] = process
             time.sleep(0.2)
             if process.poll() is None:
@@ -1794,7 +1693,7 @@ async def on_startup(app):
 
     # 2. Inizializzazione Driver Motori MDDS30
     try:
-        motors = MotorDriver(pwm_trace=pwm_trace)
+        motors = MotorDriver()
     except Exception as e:
         print(f"[WARN] Impossibile avviare MotorDriver: {e}")
         motors = None
@@ -1805,8 +1704,6 @@ async def on_startup(app):
         rtcm_task_handle = asyncio.create_task(rtcm_client.run())
     base_uplink_task_handle = asyncio.create_task(rover_uplink_task(app))
     asyncio.create_task(watchdog_task())
-    if motors:
-        pwm_trace_task_handle = asyncio.create_task(pwm_trace_task())
     if BASE_API_URL:
         base_state_task_handle = asyncio.create_task(poll_base_position(app))
     asyncio.create_task(telemetry_broadcaster(app))
@@ -1839,9 +1736,9 @@ async def on_shutdown(app):
 async def on_cleanup(app):
     global motors, video_processes, rtcm_task_handle
     global base_uplink_task_handle, base_state_task_handle
-    global hub_reporter, hub_task_handle, pwm_trace_task_handle
+    global hub_reporter, hub_task_handle
 
-    tasks = (base_uplink_task_handle, base_state_task_handle, rtcm_task_handle, hub_task_handle, pwm_trace_task_handle)
+    tasks = (base_uplink_task_handle, base_state_task_handle, rtcm_task_handle, hub_task_handle)
     for task in tasks:
         if task:
             task.cancel()
@@ -1853,7 +1750,6 @@ async def on_cleanup(app):
     base_state_task_handle = None
     rtcm_task_handle = None
     hub_task_handle = None
-    pwm_trace_task_handle = None
     hub_reporter = None
 
     for process in video_processes.values():
@@ -1871,10 +1767,6 @@ async def on_cleanup(app):
     await app["base_http_session"].close()
     if motors:
         motors.close()
-    if pwm_trace:
-        samples = list(pwm_trace)
-        pwm_trace.clear()
-        await asyncio.to_thread(write_pwm_trace, samples)
     for client in list(ws_clients):
         await client.close()
 
@@ -1890,8 +1782,7 @@ app.router.add_get('/index.html', handle_index)
 app.router.add_get('/vigneto.html', handle_vigneto)
 app.router.add_get('/registrazioni.html', handle_vigneto)
 app.router.add_get('/impostazioni_widgets.html', handle_widgets)
-app.router.add_get('/plancia.html', handle_plancia)
-app.router.add_get('/autopilota.html', handle_plancia)
+app.router.add_get('/autopilota.html', handle_autopilota)
 app.router.add_get('/riproduzione.html', handle_riproduzione)
 app.router.add_get('/riproduzione.js', handle_riproduzione_js)
 app.router.add_get('/api/replay/missions', handle_replay_missions)
@@ -1900,8 +1791,7 @@ app.router.add_post('/api/replay/selection', handle_replay_selection)
 app.router.add_get('/api/recordings/mission', handle_mission_download)
 app.router.add_get('/api/recordings/artifact/{kind}', handle_recording_artifact)
 app.router.add_get('/vineyard.js', handle_vineyard_js)
-app.router.add_get('/automatico.html', handle_automatico)
-app.router.add_get('/autopilota2.html', handle_automatico)
+app.router.add_get('/automatico.html', handle_autopilota)
 app.router.add_get('/camera/usb1', handle_camera_view)
 app.router.add_get('/camera/usb2', handle_camera_view)
 app.router.add_get('/camera/csi', handle_camera_view)
@@ -1913,7 +1803,6 @@ app.router.add_get('/runtime-config.js', handle_runtime_config)
 
 # Rotta WebSocket
 app.router.add_get('/ws', ws_handler)
-app.router.add_get('/ws/autopilota2', autopilota2_ws_handler)
 app.router.add_get('/ws/hub', hub_ws_handler)
 
 # File statici
@@ -1928,8 +1817,7 @@ if __name__ == '__main__':
     print("\n" + "=" * 60)
     print("   SERVER TELEMETRIA, VIDEO E CONTROLLO TERMINATOR ATTIVO")
     print("   Mappa Live:         http://100.73.187.83:8080")
-    print("   Plancia:           http://100.73.187.83:8080/plancia.html")
-    print("   Recupero:          http://100.73.187.83:8080/automatico.html")
+    print("   Autopilota:         http://100.73.187.83:8080/autopilota.html")
     print("   Video + Ping USB 1: http://100.73.187.83:8080/camera/usb1")
     print("   Video + Ping USB 2: http://100.73.187.83:8080/camera/usb2")
     if CSI_CAMERA_ENABLED:
