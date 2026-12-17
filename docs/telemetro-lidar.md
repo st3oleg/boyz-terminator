@@ -2,6 +2,32 @@
 
 La pagina `/telemetro.html` del servizio Rover usa il COIN-D6 in sola lettura. Puoi aprirla direttamente tramite Tailscale Serve o usare il collegamento **Telemetro LiDAR** in Riproduzione sull'HP. La pagina non richiede una missione né una connessione di guida. Aprire il servizio web può attivare il servizio del Rover tramite il socket di sistema.
 
+## Geometria di montaggio del Rover
+
+Quote aggiornate il 17 dicembre 2026. Si usa il centro del telaio come origine, con verso positivo a destra, verso prua e verso l'alto. L'antenna e il LiDAR sono allineati lungo l'asse longitudinale.
+
+| Riferimento | A destra | Verso prua | Quota verticale |
+|---|---:|---:|---|
+| Centro del telaio | 0 cm | 0 cm | Riferimento planimetrico |
+| Centro antenna GNSS RTK | 0 cm | −5 cm | Riferimento per la differenza di quota |
+| Centro LiDAR COIN-D6 | 0 cm | +38 cm | Meno di 2 cm sopra l'antenna |
+| LiDAR rispetto all'antenna | 0 cm | **+43 cm** | Piano di scansione a circa 74 cm dal terreno |
+
+La [calibrazione motori e tracce](calibrazione-motori-e-tracce.md) indica che l'antenna è centrata lateralmente e arretrata di 5 cm. La misura dell'operatore da centro a centro è di 43 cm e sostituisce la prima stima di circa 40 cm. La posizione del LiDAR rispetto al telaio si ricava da −5 + 43 = +38 cm. La differenza verticale è un limite riferito dall'operatore, non una quota esatta.
+
+### Correzione geometrica da applicare alla memoria
+
+Nella versione `a0b3a30`, [lane_memory.py](../modules/lane_memory.py) usa la posizione dell'antenna come origine delle scansioni. Questo può spostare i filari ricordati durante una curva. La misura diretta sul telemetro parte già dal centro del LiDAR.
+
+Per una proiezione piana, con prua θ misurata da nord in senso orario, ricavare il centro LiDAR in metri prima di proiettare i raggi e prima di ridisegnare lo storico.
+
+- Est LiDAR = Est antenna + 0,43 × sin(θ)
+- Nord LiDAR = Nord antenna + 0,43 × cos(θ)
+
+Con prua nord il LiDAR è 43 cm più a nord, con prua est è 43 cm più a est. Se la posa parte dal centro del telaio, usare invece 0,38 m. Applicare la trasformazione una volta sola. Conservare le coordinate GNSS originali. Per il confronto laterale portare le due misure allo stesso punto del telaio prima di dedurre una correzione della traccia. Sottrarre sempre 43 cm dallo scarto laterale sarebbe errato.
+
+Verificare su riferimenti fissi con cambi di prua di 90° e 180°. Misurare quanto si spostano le estremità stimate rispetto ai pali. Sui pendii verificare anche rollio, beccheggio e differenza di quota.
+
 ## Prima misura
 
 1. Tieni il Rover fermo, con trazione disabilitata. Chiudi il vecchio programma diagnostico `tests/test_lidar.py` sulla porta 8085 che usa la stessa seriale. Verifica che il palo intersechi il piano di scansione, circa 74 cm dal terreno.
@@ -37,7 +63,7 @@ Senza una stima valida della corsia i marcatori rossi sono sospesi. Usano solo l
 
 Tieni il telemetro visibile accanto a Riproduzione sull'HP. Il confronto compare durante la guida sulla traccia anche se la registrazione video è disattivata. Il servizio legge la posizione dell'antenna usata dalla guida e la proietta sulla normale destra del segmento alla progressiva corrente. Usa il ramo attivo anche se un altro filare è vicino. La misura di guida originale è una distanza senza segno e rimane invariata.
 
-Entrambi gli scarti sono positivi verso destra nel senso di percorrenza. Se il LiDAR è 10 cm a destra della mezzeria e l'antenna 3 cm a sinistra della traccia, **LiDAR − RTK** vale +13 cm. Con riferimenti allineati e sensori coincidenti questo indica una traccia a destra del centro. Montaggio dei sensori, orientamento, vegetazione e tempi diversi possono contribuire alla differenza. Il valore non misura da solo la precisione RTK.
+Entrambi gli scarti sono positivi verso destra nel senso di percorrenza. Se il LiDAR è 10 cm a destra della mezzeria e l'antenna 3 cm a sinistra della traccia, **LiDAR − RTK** vale +13 cm. Su un rettilineo con prua parallela ai filari e alla traccia, questo suggerisce una traccia a destra del centro. In curva va considerata la separazione longitudinale di 43 cm. Montaggio dei sensori, orientamento, vegetazione e tempi diversi possono contribuire alla differenza. Il valore non misura da solo la precisione RTK.
 
 Il telemetro associa a ogni risposta l'ultimo FIX di guida entro 300 ms e nel limite della sessione. I punti LiDAR coprono gli ultimi 150 ms. L'abbinamento è approssimativo. Il confronto si sospende fuori traccia, durante manovre e recuperi, con prua oltre 35° dalla traccia o se il modulo della proiezione differisce di oltre 3 cm dalla distanza usata dalla guida. La differenza resta vuota anche senza corsia o se le direzioni di traccia e filari differiscono di oltre 10°. Le soglie sono sperimentali e valgono solo per la visualizzazione.
 
@@ -93,11 +119,35 @@ Nel telemetro lascia attiva **Memoria dei filari** e seleziona un raggio di 10 o
 
 Il Rover aggiorna la memoria dalle richieste del telemetro e durante la raccolta automatica degli scarti di Riproduzione anche con la pagina chiusa. Il calcolo usa i ritorni disponibili senza il filtro qualità della pagina. Il servizio mantiene in RAM fino a 32 coppie di segmenti e 8 coppie di estremità per un massimo di 120 secondi. Il riavvio azzera la memoria. Le registrazioni precedenti non vengono caricate nella vista.
 
-La proiezione usa coordinate locali est e nord e la prua della bussola. Serve un FIX RTK entro 1,5 s e una prua IMU calibrata entro 0,5 s. Se mancano, la vista sospende la proiezione. Questi limiti sono distinti dai 300 ms del confronto con la traccia. La posizione del LiDAR è approssimata con quella dell'antenna. Disassamento, ritardo del FIX ed errori della bussola possono spostare i segmenti durante la rotazione.
+La proiezione usa coordinate locali est e nord e la prua della bussola. Serve un FIX RTK entro 1,5 s e una prua IMU calibrata entro 0,5 s. Se mancano, la vista sospende la proiezione. Questi limiti sono distinti dai 300 ms del confronto con la traccia. La versione attuale trascura i [43 cm tra antenna e LiDAR](#geometria-di-montaggio-del-rover). Anche il ritardo del FIX e gli errori della bussola possono spostare i segmenti durante la rotazione.
 
 Per acquisire la corsia servono almeno tre osservazioni coerenti con supporto buono in almeno 0,35 s. Dopo aver visto entrambi i lati estendersi per almeno 2,5 m davanti e aver percorso almeno 1 m, il modello cerca due estremità entro 1,8 m in avanti. Le confronta con i punti più avanzati già osservati per evitare di scambiare un vuoto tra piante per la fine del filare. Tre osservazioni ravvicinate e compatibili producono **Possibile fine filare**. Una variazione della prua di almeno 25° rispetto alla corsia oppure il superamento di entrambe le estremità di oltre 50 cm conferma la stima recente. Una svolta senza evidenza sufficiente conserva lo storico senza aggiungere punti arancioni.
 
 Le soglie sono sperimentali. I test sintetici coprono svolta, uscita rettilinea, ricomparsa dei filari, avanzamento lento, perdita di localizzazione e scadenza dello storico. Per eseguirli usa `python3 -B -m unittest discover -s tests -p test_lane_memory.py`. Verifica sul campo la corrispondenza tra i punti arancioni e gli ultimi pali. La memoria rappresenta superfici osservate dal sensore e non certifica la posizione dei pali.
+
+### Prima esportazione manuale del 17 dicembre 2026
+
+Il file del browser `corsia-2026-12-17T13-38-55.711Z.csv` contiene 1.882 righe in 10 min 13 s, con interruzioni fino a circa 114 s. Le percentuali descrivono i campioni disponibili, non la copertura temporale continua.
+
+| Misura | Campioni | Risultato |
+|---|---:|---:|
+| Corsia riconosciuta | 1.782 | 94,7% |
+| Larghezza mediana | 1.782 | 3,01 m |
+| Mediana dello scarto assoluto LiDAR | 1.782 | 9,97 cm |
+| Mediana dello scarto assoluto RTK | 358 | 2,99 cm |
+| Differenza con segno LiDAR − RTK, mediana | 338 | −7,12 cm |
+
+In 1.492 righe il confronto era in attesa di un FIX recente. Questo conteggio da solo non identifica la causa. I due scarti assoluti riguardano campioni e riferimenti diversi. Il CSV non permette di ricostruire la posa durante la svolta. Per riesaminare una nuova corsa conservare anche il file sensori associato.
+
+### Ricentraggio facoltativo dopo la registrazione
+
+**Proposta futura.** Dopo una prima registrazione rapida, offrire una scelta limitata alla singola traccia. L'opzione resta disattivata per impostazione iniziale e non viene ereditata dalle registrazioni successive.
+
+1. **Mantieni la traccia registrata** conserva i punti originali senza correzioni.
+2. **Ricentra questa traccia** calcola automaticamente una versione corretta dei tratti di corsia affidabili, dopo la compensazione geometrica e temporale. Proporre un'anteprima delle differenze e conservare la versione originale per il ripristino.
+3. Per la sola traccia selezionata, consentire la sostituzione dei punti dopo verifica di continuità, ingombro, geofence e margini. Conservare testate, inversioni, raccordi e tratti incerti. I filari ricordati da soli non giustificano una correzione.
+
+La scelta riguarda la modifica dei dati dopo la corsa. Oggi la spunta **Memoria dei filari** regola soltanto la visualizzazione. La guida e le missioni salvate restano invariate.
 
 ### Verifiche locali
 
