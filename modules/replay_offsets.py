@@ -10,6 +10,7 @@ from uuid import uuid4
 from modules.lidar_lane import estimate_lane
 from modules.lidar_live import lidar
 from modules.replay_recorder import recording_names
+from modules.replay_sensors import SensorLog
 
 
 HEADER = ("campione_utc", "sx_m", "dx_m", "larghezza_m", "scarto_dx_m", "prua_dx_gradi",
@@ -36,19 +37,37 @@ def offset_row(at, scan, rtk, mission):
 
 
 class OffsetLog:
-    def __init__(self, directory, session, read_rtk, started):
+    def __init__(self, directory, session, read_rtk, started, sensor_readers=None):
         self.directory = Path(directory)
         self.session = session
         self.read_rtk = read_rtk
         self.started = started
+        self.capture_id = uuid4().hex[:12]
+        source = (session.replay_input or {}).get("mission") or {}
+        self.mission = str(source.get("mission") or "Traccia").strip()[:100]
+        self.sensors = (SensorLog(self.directory, started, self.capture_id, self.mission,
+                                  sensor_readers, lidar) if sensor_readers else None)
+        if self.mission.startswith(("=", "+", "-", "@")):
+            self.mission = "'" + self.mission
         self.count = 0
         self.end = asyncio.Event()
         self.task = asyncio.create_task(self.record())
 
+    def stop(self):
+        self.end.set()
+        if self.sensors:
+            self.sensors.stop()
+
+    async def finish(self):
+        tasks = {self.task}
+        if self.sensors:
+            tasks.add(self.sensors.task)
+        await asyncio.wait(tasks, timeout=1)
+
     def append(self, at, scan, rtk):
         row = offset_row(at, scan, rtk, self.mission)
         if not self.count:
-            _, name = recording_names(self.started, uuid4().hex[:12])
+            _, name = recording_names(self.started, self.capture_id)
             self.path = self.directory / Path(name).with_suffix(".csv")
             self.directory.mkdir(parents=True, exist_ok=True)
         if self.count % 25 == 0 and shutil.disk_usage(self.directory).free < 256*1024**2:
@@ -63,10 +82,6 @@ class OffsetLog:
 
     async def record(self):
         try:
-            source = (self.session.replay_input or {}).get("mission") or {}
-            self.mission = str(source.get("mission") or "Traccia").strip()[:100]
-            if self.mission.startswith(("=", "+", "-", "@")):
-                self.mission = "'" + self.mission
             while not self.end.is_set():
                 tick = time.monotonic()
                 try:

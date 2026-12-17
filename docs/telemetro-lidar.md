@@ -63,6 +63,30 @@ head -n 4 "$ultimo"
 
 In caso di errore consulta `journalctl -u terminator-rover.service -b --no-pager | grep -F '[SCARTI]'`.
 
+### Fase 7.3.9 · Registrazione sincronizzata dei sensori
+
+Durante Riproduzione web il Rover salva in `missions/scostamenti/` anche un file `Riproduzione_AAAA-MM-GG_HH-MM-SS_id.sensori.jsonl.gz`. Il nome di base coincide con quello del CSV della corsa. Non occorre aprire il telemetro o registrare il video. La pagina continua a mostrare solo la scansione corrente. La ricostruzione delle corsie durante la svolta resta da implementare.
+
+Il file contiene righe JSON compresse in blocchi gzip concatenati. Si legge con `gzip.open` in Python oppure con `gzip -dc` su Linux. Le righe sono di tre tipi.
+
+- `start` indica versione, missione, identificativo e ora di avvio.
+- `frame` contiene GPS, IMU, elenco dei pacchetti LiDAR ricevuti dal campionamento precedente, perdite e anomalie. La lettura dei dati più recenti ha frequenza obiettivo di 20 Hz. Lo stesso FIX o campione IMU può ricomparire più volte. Distingui gli aggiornamenti con `last_update` e, per GPS, con `fix_utc_sod` in secondi UTC da mezzanotte. La posizione è quella dell'antenna. Roll, pitch, yaw e heading sono in gradi. Il campo `heading_deg` richiede la calibrazione della bussola.
+- `stop` riporta il totale dei pacchetti salvati in `packets`, gli abbinamenti validi in `paired` e le perdite del buffer in `lost`. Se manca, verifica il journal. Il contatore non rileva perdite precedenti alla decodifica della seriale.
+
+Ogni pacchetto contiene numero progressivo, tempo di ricezione Unix sul Rover in secondi, tempo monotono di pubblicazione e tutti i raggi decodificati in `samples` come terne di angolo in gradi, distanza in mm e qualità. Zero gradi indica la prua, 90° la destra. Una distanza nulla indica assenza di ritorno.
+
+L'associazione temporale è software. `gps_dt_ms` e `imu_dt_ms` sono il tempo di ricezione del pacchetto meno il tempo dell'aggiornamento del sensore in millisecondi. Un segno negativo indica un aggiornamento successivo al pacchetto. Il campo `paired` richiede un FIX recente entro 300 ms, una prua calibrata valida e differenze assolute entro 300 ms per GPS e 100 ms per IMU. Anche i pacchetti esclusi rimangono nel file. Non viene interpolata la posa e non si assume che i sensori siano montati nello stesso punto.
+
+Controlla il riepilogo a corsa conclusa con
+
+```bash
+cd ~/Documents/missions/scostamenti &&
+ultimo=$(ls -t Riproduzione_*.sensori.jsonl.gz | head -n 1) &&
+gzip -dc "$ultimo" | tail -n 1
+```
+
+Il journal usa il prefisso `[SENSORI]`. Sotto 256 MiB disponibili la scrittura si interrompe. Salva i file fuori dal Rover prima di riavviare se il filesystem è volatile. La frequenza e il carico reali richiedono un controllo sul Raspberry.
+
 ### Verifiche locali
 
 Esegui `node tests/test_telemetro_lane.cjs` per i casi sintetici. Passa uno o più percorsi JSONL per simulare il campionamento a 5 Hz con finestre di 150 ms. Il test scrive un CSV per cartella in `Visione/risultati`. Sui segmenti A–D del 17 dicembre 2026 la stima era disponibile in 1.769 finestre su 2.478. La precisione assoluta richiede ancora una prova sul campo.

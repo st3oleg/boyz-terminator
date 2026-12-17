@@ -26,6 +26,7 @@ class LidarFeed:
         self.closed = False
         self.error = None
         self.recent = deque(maxlen=128)
+        self.sequence = 0
 
     def _ensure_reader(self):
         if self.closed:
@@ -44,15 +45,29 @@ class LidarFeed:
                 self._ensure_reader()
             packets = list(self.recent)
             error = self.error
-        age = round((now - packets[-1][0])*1000) if packets else None
+        age = round((now - packets[-1][1])*1000) if packets else None
         # Latest sample per angular bin. Never reuse returns older than 150 ms.
         rays = {}
-        for at, samples in packets:
+        for _, at, _, samples in packets:
             if now - at <= 0.150:
                 for a, distance, quality in samples:
                     rays[round(a*2) % 720] = (round(a, 2), distance, quality, round((now-at)*1000))
         points = [p for p in rays.values() if p[1] > 80]
         return dict(error=error, age_ms=age, rays=len(rays), points=points)
+
+    def raw_since(self, cursor):
+        """Independent cursor for replay. Keep zero returns and repeated timestamps."""
+        with self.condition:
+            now = time.monotonic()
+            self.until = now + 2
+            if not self.closed and now >= self.retry_at:
+                self._ensure_reader()
+            packets = []
+            for packet in reversed(self.recent):
+                if packet[0] <= cursor:
+                    break
+                packets.append(packet)
+            return self.sequence, packets[::-1], self.error
 
     @contextmanager
     def packets(self, stop):
@@ -83,7 +98,8 @@ class LidarFeed:
 
     def _publish(self, timestamp, samples):
         with self.condition:
-            self.recent.append((time.monotonic(), samples))
+            self.sequence += 1
+            self.recent.append((self.sequence, time.monotonic(), timestamp, samples))
             if self.subscriber is not None:
                 if len(self.subscriber) >= 1024:
                     self.subscriber.append(OSError("Scrittura LiDAR troppo lenta"))

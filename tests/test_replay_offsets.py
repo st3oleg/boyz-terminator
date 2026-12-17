@@ -1,5 +1,7 @@
 import asyncio
 import csv
+import gzip
+import json
 import math
 from pathlib import Path
 import tempfile
@@ -8,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from modules.replay_offsets import HEADER, OffsetLog, offset_row
+from modules.lidar_live import LidarFeed
 from modules.route_replay import OrderedRoute
 from modules.web_replay import ReplaySession, WebReplay
 from test_web_replay import FakeFollower, FakeSocket
@@ -72,10 +75,13 @@ class OffsetRecordingTest(unittest.IsolatedAsyncioTestCase):
         socket = FakeSocket()
         session = ReplaySession(socket)
         commands = []
-        with tempfile.TemporaryDirectory() as root, patch("modules.replay_offsets.lidar.snapshot", side_effect=scan):
+        feed = LidarFeed()
+        feed.snapshot = scan
+        feed.raw_since = lambda cursor: (cursor, [], "Sensore simulato assente")
+        with tempfile.TemporaryDirectory() as root, patch("modules.replay_offsets.lidar", feed):
             replay = WebReplay(snapshot, lambda: (0, 0, True), lambda *pwm: commands.append(pwm),
                                lambda: commands.append((0, 0)), profile_path="unused", fence_path="unused",
-                               offsets_dir=root)
+                               offsets_dir=root, sensor_readers=(lambda: snapshot()[0], dict))
             replay.owner = session
             task = asyncio.create_task(replay.run(session, Follower(), 30, record_trace=True))
             try:
@@ -95,3 +101,10 @@ class OffsetRecordingTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(len(rows), 2)
             self.assertEqual(rows[0]["confronto"], "OK")
             self.assertEqual(float(rows[0]["lidar_meno_rtk_m"]), .13)
+            with gzip.open(path.with_suffix(".sensori.jsonl.gz"), "rt") as stream:
+                data = [json.loads(line) for line in stream]
+            self.assertEqual(data[0]["event"], "start")
+            self.assertEqual(data[-1]["event"], "stop")
+            self.assertTrue(data[1]["gps"]["valid"])
+            self.assertFalse(data[1]["imu"]["valid"])
+            self.assertEqual(data[1]["lidar_error"], "Sensore simulato assente")

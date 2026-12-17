@@ -481,6 +481,7 @@ web_replay = WebReplay(
     apply_replay_speeds, stop_all_motors,
     recorder=replay_recorder,
     offsets_dir=Path(MISSIONS_DIR) / "scostamenti",
+    sensor_readers=(gps.get_data, imu.get_data),
     use_compass=True,
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),

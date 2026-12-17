@@ -377,7 +377,7 @@ class ReplaySession:
 
 class WebReplay:
     def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None,
-                 log_dir=None, use_compass=False, recorder=None, offsets_dir=None):
+                 log_dir=None, use_compass=False, recorder=None, offsets_dir=None, sensor_readers=None):
         self.snapshot = snapshot
         self.use_compass = use_compass
         self.motion_state = motion_state
@@ -396,6 +396,7 @@ class WebReplay:
         self.hub_selections = {}
         self.recorder = recorder
         self.offsets_dir = offsets_dir
+        self.sensor_readers = sensor_readers
 
     def set_capture(self, session, enabled):
         if type(enabled) is not bool or session.record_media == enabled:
@@ -1090,7 +1091,8 @@ class WebReplay:
                         if tick >= mission_deadline:
                             raise RouteStop("Tempo massimo della prova raggiunto")
                         if self.offsets_dir is not None:
-                            offsets = OffsetLog(self.offsets_dir, session, replay_offset, time.time())
+                            offsets = OffsetLog(self.offsets_dir, session, replay_offset, time.time(),
+                                                self.sensor_readers)
                         session.capture_running = record_trace and self.recorder is not None
                         if session.capture_running and session.record_media:
                             self.recorder.start(session)
@@ -1211,13 +1213,13 @@ class WebReplay:
             # Video and presence cleanup can finish after the motors are neutral.
             self.owner = None
             if offsets is not None:
-                offsets.end.set()
+                offsets.stop()
             if session.capture_running:
                 session.capture_running = False
                 self.recorder.stop(session)
             await asyncio.gather(*tasks, return_exceptions=True)
             if offsets is not None:
-                await asyncio.wait({offsets.task}, timeout=1)
+                await offsets.finish()
         if session.guidance_input is not None:
             with suppress(ValueError, KeyError, TypeError):
                 session.guidance_frame = guidance_view_frame(*session.guidance_input)
