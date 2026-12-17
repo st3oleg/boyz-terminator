@@ -55,6 +55,7 @@ class OffsetLog:
         if self.mission.startswith(("=", "+", "-", "@")):
             self.mission = "'" + self.mission
         self.count = 0
+        self.latest = None
         self.end = asyncio.Event()
         self.task = asyncio.create_task(self.record())
 
@@ -86,6 +87,7 @@ class OffsetLog:
                 print(f"[SCARTI] {self.path}", flush=True)
             writer.writerow(row)
         self.count += 1
+        return dict(zip(HEADER, row))
 
     async def record(self):
         try:
@@ -98,7 +100,7 @@ class OffsetLog:
                 at = time.time()
                 rtk = self.read_rtk(self.session, at)
                 # Una sola operazione in volo. Nessun recupero di campioni persi.
-                await asyncio.to_thread(self.append, at, scan, rtk)
+                self.latest = (at, await asyncio.to_thread(self.append, at, scan, rtk))
                 delay = max(.01, PERIOD-(time.monotonic()-tick))
                 try:
                     await asyncio.wait_for(self.end.wait(), delay)

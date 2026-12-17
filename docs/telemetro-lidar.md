@@ -133,6 +133,14 @@ Il CSV della pagina e quello automatico in `missions/scostamenti/` includono `me
 - `turning`, `approach` e `fix_ms` descrivono svolta, possibile fine filare ed età del FIX. `error` indica una proiezione sospesa. Il valore JSON `null` indica memoria non disponibile.
 - Il CSV della pagina aggiunge `raggio_m` e `memoria_visibile` (1 oppure 0) per riprodurre la vista. Le coordinate includono anche la geometria fuori raggio. I due CSV hanno cadenze indipendenti. Le esportazioni precedenti a questa modifica restano prive dello storico.
 
+### Fase 7.3.13 · CSV della prova da Riproduzione sull'HP
+
+Alla pausa o a fine corsa seleziona la prova e usa **Scarica dati guida (CSV)** accanto a **Scarica traccia percorsa** prima di ricaricare la pagina. Il browser compone il CSV dai campioni ricevuti. Conserva gli indici dei segmenti, la sequenza e il numero di campioni mancanti. Il nome include la traccia, l'ora UTC e il PWM scelto. La dicitura PWMvariabile indica più valori e PWMND un valore sconosciuto.
+
+Il file distingue PWM dello slider, obiettivo rettilineo, comandi SX/DX, velocità GPS e limiti. I PWM sono comandi inviati, senza misura della potenza elettrica né della velocità delle singole ruote. Lo stato rettilineo indica l'attivazione della regolazione dedicata. In sua assenza la dicitura curva indica una curvatura comandata in modulo superiore a 0,01 per metro. La distanza è la somma degli spostamenti tra FIX validi distinti. Durata e distanza escludono pause, salti di sequenza e intervalli superiori a 1,5 s.
+
+Ogni campione può includere l'ultima riga degli scarti disponibile entro 350 ms. Confronta gli orari UTC e campione_utc per distinguere le due acquisizioni. Righe ripetute o assenti sono possibili. Le colonne vuote indicano dati mancanti. Conserva i file originali del Raspberry per analizzare tutti i raggi LiDAR e i campioni IMU.
+
 ### Prima esportazione manuale del 17 dicembre 2026
 
 Il file del browser `corsia-2026-12-17T13-38-55.711Z.csv` contiene 1.882 righe in 10 min 13 s, con interruzioni fino a circa 114 s. Le percentuali descrivono i campioni disponibili, non la copertura temporale continua.

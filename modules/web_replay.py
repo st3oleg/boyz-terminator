@@ -105,7 +105,7 @@ def replay_offset(session, now):
             "fix_age_ms": round((now-fix)*1000), "progress_m": round(progress, 2)}
 
 
-def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass):
+def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass, offsets=None):
     gps, imu, _, now = snapshot
     lat, lon, fix = gps.get("lat"), gps.get("lon"), gps.get("last_update")
     lat = lat if type(lat) in (float, int) and abs(lat) <= 90 else None
@@ -120,7 +120,24 @@ def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass):
         else:
             heading = (90 - follower.heading_deg(imu)) % 360
     rotation = rotation_sample(plan)
+    latest = offsets.latest if offsets is not None else None
+    observation = latest[1] if latest and 0 <= now-latest[0] <= .35 else None
+    parameters = getattr(follower, "parameters", {})
+    speed = plan.get("gnss_speed_mps")
+    if speed is None:
+        stamp = gps.get("speed_update")
+        kmh = gps.get("speed_kmh")
+        if (type(stamp) in (float, int) and 0 <= now-stamp <= 1.5
+                and type(kmh) in (float, int) and math.isfinite(kmh) and kmh >= 0):
+            speed = kmh/3.6
     return {"sequence": index, "timestamp": now, "lat": lat, "lon": lon,
+            "drive": {"slider_pct": parameters.get("straight_pwm_pct"),
+                      "limit_mps": parameters.get("max_speed_mps"), "gps_mps": speed,
+                      "target_pct": plan.get("straight_target_pct"),
+                      "ceiling_mps": plan.get("speed_ceiling_mps"),
+                      "curvature": plan.get("command_curvature_1pm"),
+                      "slowdown": plan.get("slowdown"), "braking": plan.get("straight_braking"),
+                      "alert": plan.get("alert"), "offsets": observation},
             "fix_timestamp": fix if age is not None else None, "fix_valid": fix_valid,
             "rtk_status": gps.get("rtk_status"), "heading_deg": heading, "pwm": pwm,
             "phase": "rotazione" if rotation else plan.get("phase"),
@@ -1130,7 +1147,7 @@ class WebReplay:
                         last_rotation = {"timestamp": snapshot[-1], **rotation}
                     if trace_buffer is not None:
                         trace_buffer.append(trace_sample(follower, snapshot, command, plan, trace_count,
-                                                         use_compass=self.use_compass))
+                                                         use_compass=self.use_compass, offsets=offsets))
                         trace_count += 1
                         if session.capture_running and session.record_media:
                             self.recorder.sample(session, trace_buffer[-1])

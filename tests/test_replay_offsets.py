@@ -12,7 +12,7 @@ from unittest.mock import patch
 from modules.replay_offsets import HEADER, OffsetLog, offset_row
 from modules.lidar_live import LidarFeed
 from modules.route_replay import OrderedRoute
-from modules.web_replay import ReplaySession, WebReplay
+from modules.web_replay import ReplaySession, WebReplay, trace_sample
 from test_web_replay import FakeFollower, FakeSocket
 
 
@@ -23,6 +23,24 @@ def scan():
 
 
 class OffsetRecordingTest(unittest.IsolatedAsyncioTestCase):
+    def test_trace_includes_drive_parameters_and_only_recent_offsets(self):
+        follower = FakeFollower()
+        follower.parameters = {"straight_pwm_pct": 60, "max_speed_mps": .9}
+        gps = dict(lat=45, lon=12, last_update=100, rtk_status="FIX",
+                   speed_kmh=1.8, speed_update=100)
+        plan = dict(phase="traccia", straight_target_pct=50, straight_braking=True,
+                    speed_ceiling_mps=.9, command_curvature_1pm=.03)
+        def sample(now):
+            return trace_sample(follower, (gps, {}, {}, now), (50, 51), plan, 1,
+                                use_compass=False, offsets=self)["drive"]
+        self.latest = (100, {"memoria_json": '{"ends":[[1,2]]}'})
+        drive = sample(100.2)
+        self.assertEqual(drive["offsets"], self.latest[1])
+        self.assertEqual((drive["slider_pct"], drive["target_pct"], drive["gps_mps"]), (60, 50, .5))
+        self.assertTrue(drive["braking"])
+        self.assertIsNone(sample(100.4)["offsets"])
+        self.assertIsNone(sample(102)["gps_mps"])
+
     def test_turn_preserves_previous_geometry_without_current_lane(self):
         memory = dict(turning=True, lines=[[[1, 2], [3, 4]]], ends=[[3, 4]])
         row = dict(zip(HEADER, offset_row(1, {"error": "Filari insufficienti"},

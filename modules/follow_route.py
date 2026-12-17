@@ -1264,6 +1264,10 @@ class RoverFollower:
                       else f"Recupero trazione verso il {traction_stage:g}% PWM")
             result.update(alert=detail, recovery="traction_boost", attempted_pwm=traction_stage)
         result["command_curvature_1pm"] = curvature
+        if self.supervised:
+            result["straight_target_pct"] = straight_target
+            result["slowdown"] = bool(alerts)
+            result["straight_braking"] = straight_target is not None and straight_target < straight_pwm
         self.previous = command
         return command, result
 
