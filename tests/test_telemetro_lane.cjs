@@ -16,6 +16,19 @@ assert.equal(compare({error:"assente"},fix).delta,undefined);
 function row(d,m=0){
     return [-3,-2,-1,0,1,2,3].map(y=>({x:d*Math.hypot(1,m)+m*y,y}));
 }
+const obstacles=new Function(source+"\nreturn obstacleGroups;")();
+const borders=[...row(-1.5),...row(1.5).slice(0,5)];
+const corridor=estimate(borders);
+assert.deepEqual(corridor.leftSpan,[-3,3]);
+assert.deepEqual(corridor.rightSpan,[-3,1]);
+const rear={x:0,y:-1.6,r:1.6},front={x:0,y:2,r:2};
+const returns=[...borders,rear,{x:.18,y:-1.65,r:1.66},front,
+    {x:1.3,y:.1,r:1.31},{x:0,y:5,r:5},{x:-4.5,y:1,r:4.61}];
+assert.deepEqual(obstacles(returns,corridor),[rear,front]);
+assert.deepEqual(obstacles(returns,estimate([])),[]);
+const rotated=estimate([...row(-1.5,.2),...row(1.5,.2)]);
+const inner={x:1.35,y:2.5,r:2.84};
+assert.deepEqual(obstacles([inner,{x:-1,y:2.5,r:2.69}],rotated),[inner]);
 for(const [width,offset,m] of [[3,0,0],[2.65,.18,.1],[3.5,-.22,-.12]]){
     const sample=estimate([...row(-width/2-offset,m),...row(width/2-offset,m),
         ...row(-4.5),...row(4.5),{x:0,y:4.78},{x:.83,y:1.9}]);

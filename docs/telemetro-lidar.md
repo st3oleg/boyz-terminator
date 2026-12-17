@@ -25,6 +25,14 @@ Un supporto buono richiede almeno cinque fasce su 3 m per lato e dispersione inf
 
 **Salva CSV** esporta fino a 18.000 campioni recenti in memoria nella scheda, con ora UTC di ricezione del browser, misure, supporto o motivo di scarto e filtro qualità. Salva prima di ricaricare o chiudere. Vista ferma, scheda nascosta, funzione disattivata e perdita del collegamento interrompono la raccolta. La registrazione originale sul Rover resta invariata.
 
+### Possibili ostacoli e limiti dei filari visibili
+
+La vista disegna ogni segmento verde tra il primo e l'ultimo ritorno che sostiene la stima di quel lato. La mezzeria gialla copre solo la parte comune. Il limite visibile può dipendere da spazi tra le piante, occlusioni o portata. Da solo non conferma la fine fisica del filare.
+
+Con **Possibili ostacoli in corsia** attivo, un pallino rosso evidenzia il ritorno più vicino di ciascun gruppo, anche a poppa. Il browser considera i punti visibili interni alla corsia stimata, con un margine di 35 cm dai due filari. Lungo la corsia considera l'estensione complessiva dei due lati più 50 cm alle estremità. Raggruppa punti collegati da passi fino a 40 cm. Le soglie sono sperimentali. Un punto isolato può essere rumore e due persone vicine possono formare un solo gruppo. Nessuna classificazione di persone o comando di arresto.
+
+Senza una stima valida della corsia i marcatori sono sospesi. La vista usa solo la scansione corrente e non mantiene ancora una mappa durante le svolte. I pallini non cambiano gli scarti registrati. I CSV degli scarti non contengono i raggi necessari per ricostruire gli ostacoli.
+
 ### Fase 7.3.6 · Confronto con la traccia RTK
 
 Tieni il telemetro visibile accanto a Riproduzione sull'HP. Il confronto compare durante la guida sulla traccia anche se la registrazione video è disattivata. Il servizio legge la posizione dell'antenna usata dalla guida e la proietta sulla normale destra del segmento alla progressiva corrente. Usa il ramo attivo anche se un altro filare è vicino. La misura di guida originale è una distanza senza segno e rimane invariata.

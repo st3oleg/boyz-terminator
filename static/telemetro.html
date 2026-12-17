@@ -42,6 +42,9 @@ footer{padding:16px 0 24px}select{font-size:15px}
 <output id="laneWidth"></output><output id="laneAngle"></output>
 <p id="laneSupport"></p>
 <p>LiDAR rispetto al centro tratteggiato. Filari in verde, prua in bianco.</p>
+<label><input id="obstacles" type="checkbox" checked> <b style="color:#ff8585">● Possibili ostacoli in corsia</b></label>
+<output id="obstacleInfo"></output>
+<p>Un pallino per gruppo di ritorni, anche dietro. Il LiDAR da solo non identifica le persone.</p>
 <h2>Riproduzione · confronto RTK</h2>
 <output id="rtkOffset"></output>
 <b id="laneDelta" style="color:#75dfea"></b>
@@ -126,8 +129,34 @@ function estimateLane(points){
     const noise=Math.max(residual(l),residual(r));
     if(noise>.11)return {error:"Punti troppo dispersi"};
     const quality=Math.min(l.n,r.n)>=5 && Math.min(l.span,r.span)>=3 && noise<.07?"buono":"limitato";
+    const extent=g=>{
+        const along=g.group.map(p=>(p.y+m*p.x)/norm);
+        return [Math.min(...along),Math.max(...along)];
+    };
     return {left,right,width,offset:(left-right)/2,angle:-Math.atan(m)*180/Math.PI,
-            m,norm,quality,sx:l.n,dx:r.n};
+            m,norm,quality,sx:l.n,dx:r.n,leftSpan:extent(l),rightSpan:extent(r)};
+}
+function obstacleGroups(points,lane){
+    if(!lane||lane.error)return [];
+    const start=Math.min(lane.leftSpan[0],lane.rightSpan[0])-.5;
+    const end=Math.max(lane.leftSpan[1],lane.rightSpan[1])+.5;
+    const pending=points.filter(p=>{
+        const lateral=(p.x-lane.m*p.y)/lane.norm, along=(p.y+lane.m*p.x)/lane.norm;
+        return lateral> -lane.left+.35 && lateral<lane.right-.35 && along>=start && along<=end;
+    });
+    const groups=[];
+    while(pending.length){
+        const cluster=[pending.pop()];
+        for(const p of cluster){
+            for(let i=pending.length-1;i>=0;i--){
+                const other=pending[i];
+                if((other.x-p.x)**2+(other.y-p.y)**2<=.4**2)cluster.push(pending.splice(i,1)[0]);
+            }
+        }
+        // Il marcatore coincide con un ritorno selezionabile.
+        groups.push(cluster.reduce((a,b)=>a.r<b.r?a:b));
+    }
+    return groups.sort((a,b)=>a.r-b.r);
 }
 </script>
 <script>
@@ -146,6 +175,7 @@ function point([angle,mm,q,age]){
 }
 const historyLane=[];
 $("laneToggle").onchange=()=>draw();
+$("obstacles").onchange=()=>draw();
 $("exportLane").onclick=()=>{
     const header="ricezione_utc,sx_m,dx_m,larghezza_m,scarto_dx_m,prua_dx_gradi,supporto,qualita_min,rtk_dx_m,lidar_meno_rtk_m,eta_fix_ms,progressiva_m,confronto";
     const link=document.createElement("a");
@@ -192,11 +222,17 @@ function drawLane(k,quality,record){
     };
     line(0,0,0,-radius,"#ffffff",2);
     ctx.rotate(rad(-v.angle));
-    for(const d of [-v.left,v.right])line(d*k,-6*k,d*k,6*k,"#85e692",3);
+    for(const [d,span] of [[-v.left,v.leftSpan],[v.right,v.rightSpan]])
+        line(d*k,-span[0]*k,d*k,-span[1]*k,"#85e692",3);
     const middle=-v.offset*k;
-    ctx.setLineDash([12,9]);line(middle,-6*k,middle,6*k,"#ffe16a",3);
-    ctx.setLineDash([]);line(0,0,middle,0,"#ff9b43",7);
+    const start=Math.max(v.leftSpan[0],v.rightSpan[0]),end=Math.min(v.leftSpan[1],v.rightSpan[1]);
+    if(start<end){
+        ctx.setLineDash([12,9]);line(middle,-start*k,middle,-end*k,"#ffe16a",3);
+        ctx.setLineDash([]);
+        if(start<=0 && end>=0)line(0,0,middle,0,"#ff9b43",7);
+    }
     ctx.restore();
+    return v;
 }
 function draw(record=false){
     const range=+$("scale").value,cone=+$("cone").value,quality=+$("quality").value;
@@ -218,7 +254,7 @@ function draw(record=false){
         text(range*i/rings+" m",center+30,center-d+21);
     }
     text("PRUA",460,32);text("SX",22,467);text("DX",896,467);text("RETRO",460,903);
-    drawLane(k,quality,record);
+    const lane=drawLane(k,quality,record);
     dot({x:0,y:0},8,"#ffffff");
     shown=data?data.points.map(point).filter(p=>p.r<=range && p.q>=quality):[];
     let closest=null;
@@ -228,6 +264,14 @@ function draw(record=false){
         dot(p,4,front?"#b4ed78":"#72d9e8");
     }
     if(closest)dot(closest,7,"#b4ed78");
+    const active=$("obstacles").checked && $("laneToggle").checked;
+    const groups=active?obstacleGroups(shown,lane):[];
+    for(const p of groups){
+        dot(p,11,"#fff");dot(p,8,"#ef3649");
+    }
+    $("obstacleInfo").textContent=!active?"":!lane?"Segnalazione sospesa · corsia assente":
+        !groups.length?"Nessun candidato visibile":groups.length+" in vista · "+groups.slice(0,3)
+            .map(p=>(p.y>=0?"Prua ":"Retro ")+fmt(p.r)+" m").join(" · ");
     $("front").textContent=closest?fmt(closest.r)+" m":"—";
     $("detail").textContent=closest?fmt(closest.a)+"° · qualità "+closest.q+" · età al campionamento "+closest.age+" ms":
         data?"Nessun ritorno nel settore con questi filtri.":"Misura non disponibile";
