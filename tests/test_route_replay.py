@@ -757,6 +757,23 @@ class ActuationTests(unittest.TestCase):
         self.assertFalse(loop.is_straight_ahead(2, 12))
         self.assertEqual(loop.progress, 15)
 
+    def test_straight_band_at_cruise_and_ramp(self):
+        profile = json.loads((Path(__file__).resolve().parents[1] / "profilo_guida.json").read_text())
+        motors = MotorCalibration(**profile["motor_calibration"])
+        for target in range(40, 71):
+            for curvature in (-.35, 0, .35):
+                command = (0, 0)
+                for tick in range(12):
+                    command = motors.commands(speed_mps=.27, curvature_1pm=curvature, elapsed_s=.2,
+                                              straight_target=target, max_center_mps=.9, fit_curve=True,
+                                              previous_left_pct=command[0], previous_right_pct=command[1])
+                    if not tick:
+                        self.assertEqual(command, (40, 40))
+                self.assertGreaterEqual(min(command), max(40, target-10))
+                self.assertLessEqual(max(command), min(70, target+10))
+                if target == 70 and not curvature:
+                    self.assertEqual(max(command), 70)
+
     def test_supervised_straight_pwm_with_recorded_fixes_or_waypoints(self):
         profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
         profile = json.loads(profile_path.read_text(encoding="utf-8"))
@@ -771,6 +788,9 @@ class ActuationTests(unittest.TestCase):
             (True, False, 0.36, 50, 45),
             (True, False, 0.50, 46, 46),
             (True, False, 0.50, 40, 40),
+            (True, False, 0.90, 70, 70),
+            (True, False, 0.90, 60, 60),
+            (True, True, 0.90, 70, 45),
         ):
             with self.subTest(planned=planned, bend=bend, limit=limit):
                 points = []
@@ -789,9 +809,10 @@ class ActuationTests(unittest.TestCase):
                 follower.align(gps, imu, rtcm, 100)
                 self.assertEqual(follower.step(gps, imu, rtcm, 100, 0, 0.2)[0], (40, 40))
                 with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
-                    for tick in (0.2, 0.4, 0.6):
+                    for tick in (0.2, 0.4, 0.6, 0.8, 1., 1.2, 1.4, 1.6):
                         command, _ = follower.step(gps, imu, rtcm, 100, tick, 0.2)
-                self.assertEqual(commands.call_args.kwargs["traction_pct"], 0 if bend or target == 40 else target)
+                self.assertEqual(commands.call_args.kwargs["straight_target"], None if bend else target)
+                self.assertEqual(commands.call_args.kwargs["max_center_mps"], min(limit,.5) if bend else limit)
                 self.assertLessEqual(max(command), expected)
                 self.assertGreaterEqual(max(command), expected - 1)
 

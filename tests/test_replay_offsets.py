@@ -23,6 +23,13 @@ def scan():
 
 
 class OffsetRecordingTest(unittest.IsolatedAsyncioTestCase):
+    def test_turn_preserves_previous_geometry_without_current_lane(self):
+        memory = dict(turning=True, lines=[[[1, 2], [3, 4]]], ends=[[3, 4]])
+        row = dict(zip(HEADER, offset_row(1, {"error": "Filari insufficienti"},
+                                         {"error": "Svolta"}, "A", memory=memory)))
+        self.assertEqual(json.loads(row["memoria_json"]), memory)
+        self.assertIsNone(row["scarto_dx_m"])
+
     def test_partial_and_divergent_samples(self):
         fix = dict(offset_m=-.03, angle_deg=0, fix_age_ms=100, progress_m=5)
         for lidar in ({"error": "Assente"}, dict(scan(), age_ms=180), dict(scan(), points=[])):

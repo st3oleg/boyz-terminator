@@ -59,7 +59,7 @@ footer{padding:16px 0 24px}select{font-size:15px}
 <p id="compareStatus"></p>
 <p>Solo osservazione · antenna e LiDAR possono avere posizioni diverse sul telaio.</p>
 <div class="row"><button id="exportLane" disabled>Salva CSV</button><small id="count"></small></div>
-<p>Salva CSV esporta gli ultimi 18.000 campioni della pagina. Durante Riproduzione il Rover registra anche un CSV separato, indipendente da questa vista.</p>
+<p>Salva CSV include filari viola ed estremità arancioni negli ultimi 18.000 campioni della pagina. Il Rover registra un CSV separato durante Riproduzione.</p>
 </div>
 </section>
 <section><h2>Ritorno frontale più vicino</h2><strong id="front">—</strong><p id="detail"></p>
@@ -186,7 +186,7 @@ $("laneToggle").onchange=()=>draw();
 $("memoryToggle").onchange=()=>draw();
 $("obstacles").onchange=()=>draw();
 $("exportLane").onclick=()=>{
-    const header="ricezione_utc,sx_m,dx_m,larghezza_m,scarto_dx_m,prua_dx_gradi,supporto,qualita_min,rtk_dx_m,lidar_meno_rtk_m,eta_fix_ms,progressiva_m,confronto";
+    const header="ricezione_utc,sx_m,dx_m,larghezza_m,scarto_dx_m,prua_dx_gradi,supporto,qualita_min,rtk_dx_m,lidar_meno_rtk_m,eta_fix_ms,progressiva_m,confronto,memoria_json,raggio_m,memoria_visibile";
     const link=document.createElement("a");
     link.href=URL.createObjectURL(new Blob([[header,...historyLane].join("\r\n")],{type:"text/csv"}));
     link.download="corsia-"+new Date().toISOString().replaceAll(":","-")+".csv";
@@ -228,7 +228,7 @@ function drawMemory(k){
 function drawLane(k,quality,record){
     $("laneInfo").hidden=!$("laneToggle").checked;
     $("comparisonInfo").hidden=$("laneInfo").hidden;
-    if($("laneInfo").hidden)return;
+    if($("laneInfo").hidden && !record)return;
     const v=data?.memory?.turning?{error:"Uscita o svolta · attesa nuova corsia stabile"}:
         data?estimateLane(data.points.map(point).filter(p=>p.q>=quality)):{error:"Nessun dato recente"};
     const c=compareOffsets(v,data?.rtk);
@@ -239,11 +239,14 @@ function drawLane(k,quality,record){
         c.progress===undefined?"":"Progressiva "+fmt(c.progress)+" m"].filter(Boolean).join(" · ");
     if(record && data){
         historyLane.push([new Date().toISOString(),...[v.left,v.right,v.width,v.offset,v.angle].map(x=>x?.toFixed(4)),
-            v.error||v.quality,quality,c.rtk,c.delta?.toFixed(4),c.age,c.progress,c.error||"OK"].join(","));
+            v.error||v.quality,quality,c.rtk,c.delta?.toFixed(4),c.age,c.progress,c.error||"OK",
+            '"'+JSON.stringify(data.memory??null).replaceAll('"','""')+'"',
+            $("scale").value,Number($("memoryToggle").checked)].join(","));
         if(historyLane.length>18000)historyLane.shift();
         $("exportLane").disabled=false;
         $("count").textContent=historyLane.length+(historyLane.length===1?" campione":" campioni");
     }
+    if($("laneInfo").hidden)return;
     $("laneOffset").textContent="—";
     $("laneWidth").textContent=$("laneAngle").textContent="";
     $("laneSupport").textContent=v.error||"";

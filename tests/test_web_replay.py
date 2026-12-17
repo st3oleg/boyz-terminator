@@ -333,7 +333,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.replay.owner)
         with patch.object(self.replay, "confirm_resume_stationary", return_value=gps) as confirm:
             with self.assertRaisesRegex(ValueError, "max_speed_mps fuori dai limiti"):
-                await self.replay.prepare(self.session, {**data, "parameters": {"max_speed_mps": 0.8}},
+                await self.replay.prepare(self.session, {**data, "parameters": {"max_speed_mps": 0.91}},
                                           join_nearby=True, stationary_compass=True)
             await self.replay.prepare(self.session, data, join_nearby=True, stationary_compass=True)
         try:
@@ -361,8 +361,10 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
         capability = parameter_capability(self.replay.profile_path)
         self.assertEqual(set(capability["additional_fields"]), set(limits) | {"straight_pwm_pct"})
         self.assertEqual(capability["additional_fields"]["straight_pwm_pct"],
-                         {"min": 40, "default": 40, "max": 50})
-        for invalid in (39, 45.5, 51, True):
+                         {"min": 40, "default": 40, "max": 70})
+        self.assertEqual(capability["fields"]["max_speed_mps"]["default"], .9)
+        self.assertEqual(replay_parameters(profile, {})["max_speed_mps"], .5)
+        for invalid in (39, 45.5, 71, True):
             with self.assertRaises(ValueError):
                 replay_parameters(profile, {"straight_pwm_pct": invalid}, supervised=True)
         with self.assertRaises(ValueError):

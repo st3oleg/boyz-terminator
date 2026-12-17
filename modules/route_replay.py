@@ -640,7 +640,7 @@ class MotorCalibration:
 
     def commands(self, *, speed_mps, curvature_1pm, elapsed_s,
                  previous_left_pct=0, previous_right_pct=0, fit_curve=False,
-                 traction_pct=0, max_center_mps=None, max_wheel_pct=None):
+                 traction_pct=0, max_center_mps=None, max_wheel_pct=None, straight_target=None):
         speed = _finite(speed_mps, "velocita richiesta")
         curvature = _finite(curvature_1pm, "curvatura")
         elapsed = _finite(elapsed_s, "intervallo controllo")
@@ -652,6 +652,16 @@ class MotorCalibration:
         if abs(half_turn) > 1.0:
             raise ValueError("Curvatura incompatibile con marcia avanti")
         left_ratio, right_ratio = 1.0 - half_turn, 1.0 + half_turn
+        if straight_target is not None:
+            # Intersect wheel bands in centre-speed space to preserve steering.
+            low = max(self.min_pct, straight_target - 10)
+            high = min(self.max_pct, straight_target + 10)
+            wheels = [(self.left_curve, left_ratio), (self.right_curve, right_ratio)]
+            upper = min(self._speed_at_pwm(c, high)/r for c, r in wheels if r > 0)
+            target = min(self._speed_at_pwm(c, straight_target)/r for c, r in wheels if r > 0)
+            lower = max(self._speed_at_pwm(c, low)/r for c, r in wheels if r > 0)
+            speed = min(upper, max(target, lower))
+            traction_pct = 0
         if traction_pct > 0:
             # Convert the PWM floor to a centre speed without changing the speed ratio.
             minimum = min(self._speed_at_pwm(curve, traction_pct) / ratio
@@ -685,6 +695,8 @@ class MotorCalibration:
             left, right = (max(self.min_pct, math.floor(pct)) if pct else 0 for pct in (left, right))
         if max_wheel_pct is not None:
             left, right = min(left, max_wheel_pct), min(right, max_wheel_pct)
+        if straight_target is not None:
+            left, right = min(left, high), min(right, high)
         command = self._ramp(left, right, elapsed, previous_left_pct, previous_right_pct)
         return command if self._within_center_limit(command, curves, max_center_mps) else (0, 0)
 

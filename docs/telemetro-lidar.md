@@ -125,6 +125,14 @@ Per acquisire la corsia servono almeno tre osservazioni coerenti con supporto bu
 
 Le soglie sono sperimentali. I test sintetici coprono svolta, uscita rettilinea, ricomparsa dei filari, avanzamento lento, perdita di localizzazione e scadenza dello storico. Per eseguirli usa `python3 -B -m unittest discover -s tests -p test_lane_memory.py`. Verifica sul campo la corrispondenza tra i punti arancioni e gli ultimi pali. La memoria rappresenta superfici osservate dal sensore e non certifica la posizione dei pali.
 
+### Esportazione della memoria anche in svolta
+
+Il CSV della pagina e quello automatico in `missions/scostamenti/` includono `memoria_json`. Leggere la colonna con un lettore CSV e decodificare il contenuto JSON. Ogni riga conserva la memoria disponibile al campionamento anche se gli scarti correnti sono assenti.
+
+- `lines` contiene i segmenti viola, ciascuno con due estremi `[[x1,y1],[x2,y2]]`. `ends` contiene i punti arancioni `[x,y]`. Le coordinate sono in metri rispetto al centro LiDAR del campione, con x positiva a destra e y positiva verso prua.
+- `turning`, `approach` e `fix_ms` descrivono svolta, possibile fine filare ed età del FIX. `error` indica una proiezione sospesa. Il valore JSON `null` indica memoria non disponibile.
+- Il CSV della pagina aggiunge `raggio_m` e `memoria_visibile` (1 oppure 0) per riprodurre la vista. Le coordinate includono anche la geometria fuori raggio. I due CSV hanno cadenze indipendenti. Le esportazioni precedenti a questa modifica restano prive dello storico.
+
 ### Prima esportazione manuale del 17 dicembre 2026
 
 Il file del browser `corsia-2026-12-17T13-38-55.711Z.csv` contiene 1.882 righe in 10 min 13 s, con interruzioni fino a circa 114 s. Le percentuali descrivono i campioni disponibili, non la copertura temporale continua.

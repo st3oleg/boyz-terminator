@@ -1,6 +1,7 @@
 """CSV degli scarti di una singola Riproduzione, indipendente da video e telemetro."""
 import asyncio
 import csv
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 import shutil
@@ -16,11 +17,11 @@ from modules.replay_sensors import SensorLog
 
 HEADER = ("campione_utc", "sx_m", "dx_m", "larghezza_m", "scarto_dx_m", "prua_dx_gradi",
           "supporto", "qualita_min", "rtk_dx_m", "lidar_meno_rtk_m", "eta_fix_ms",
-          "progressiva_m", "confronto", "eta_lidar_ms", "traccia")
+          "progressiva_m", "confronto", "eta_lidar_ms", "traccia", "memoria_json")
 PERIOD = .2
 
 
-def offset_row(at, scan, rtk, mission, lane=None):
+def offset_row(at, scan, rtk, mission, lane=None, memory=None):
     if lane is None:
         lane = estimate_lane(scan)
     delta = None
@@ -35,7 +36,8 @@ def offset_row(at, scan, rtk, mission, lane=None):
     return [datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="milliseconds"),
             *(round(lane[k], 4) if k in lane else None for k in ("left", "right", "width", "offset", "angle")),
             lane.get("error") or lane["quality"], 0, rtk.get("offset_m"), delta, rtk.get("fix_age_ms"),
-            rtk.get("progress_m"), status or "OK", scan.get("age_ms"), mission]
+            rtk.get("progress_m"), status or "OK", scan.get("age_ms"), mission,
+            json.dumps(memory, separators=(",", ":"), allow_nan=False)]
 
 
 class OffsetLog:
@@ -69,9 +71,8 @@ class OffsetLog:
 
     def append(self, at, scan, rtk):
         lane = estimate_lane(scan)
-        if self.sensor_readers:
-            memory_view(self.sensor_readers, scan, lane)
-        row = offset_row(at, scan, rtk, self.mission, lane)
+        memory = memory_view(self.sensor_readers, scan, lane) if self.sensor_readers else None
+        row = offset_row(at, scan, rtk, self.mission, lane, memory)
         if not self.count:
             _, name = recording_names(self.started, self.capture_id)
             self.path = self.directory / Path(name).with_suffix(".csv")

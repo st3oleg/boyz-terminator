@@ -7,6 +7,7 @@
   "fix_slowdown_start_mps": 1.20,
   "fix_stop_mps": 1.50,
   "max_speed_mps": 0.50,
+  "straight_max_speed_mps": 0.90,
   "rmc_slowdown_start_mps": 1.50,
   "rmc_stop_mps": 2.0,
   "clearance_m": 1.0,
