@@ -20,9 +20,14 @@ Aggiornamento del 17 dicembre 2026. Questa sintesi distingue prove su registrazi
 | 7.3.1–7.3.2 | Telemetro offline e dal vivo con misura frontale e tra due ritorni |
 | 7.3.3–7.3.6 | Stima dei due filari, scarto laterale, angolo e confronto con la traccia RTK |
 | 7.3.7–7.3.9 | CSV automatico, candidati ostacoli nel telemetro e registro compresso GPS, IMU e raggi LiDAR |
-| 7.3.10–7.3.11 | Fine filare e memoria temporanea durante la svolta implementate e provate in simulazione. Collaudo nel vigneto da completare |
-| 7.3.12 | Compensazione dei 43 cm in scrittura e visualizzazione della memoria, verificata in simulazione |
-| Sviluppi futuri | Ricentraggio facoltativo, mappa persistente e fusione camera–LiDAR |
+| 7.3.10–7.3.11 | Filari memorizzati ed estremità presenti in registrazioni sul campo. Restano da verificare stabilità e riaggancio |
+| 7.3.12 | Compensazione dei 43 cm verificata in simulazione. Resta il confronto geometrico con pali misurati |
+| 7.3.13 | Esportazione del CSV guida dall’HP e confronto con i segmenti salvati sul Rover |
+| 7.3.14 | Scarti sincronizzati con FIX e IMU. [Prova delle 16:45](prove-anello-2026-12-17.md) con 674 confronti diretti e 1.607 interpolati |
+| 7.3.15–7.3.17 | Da sviluppare o completare la riproduzione grafica offline, la verifica per cartella e il confronto sullo stesso tratto |
+| 7.4 | Proposta di ricentraggio facoltativo per singola traccia dopo la registrazione |
+| Verifica sul campo | Confrontare gli stessi riferimenti prima e dopo la svolta |
+| Sviluppi futuri | Mappa persistente e fusione camera–LiDAR in osservazione |
 
 ## Videocamere e visione
 

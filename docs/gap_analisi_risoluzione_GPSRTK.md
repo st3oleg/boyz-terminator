@@ -1,8 +1,88 @@
 # Analisi e verifica GPS RTK
 
-**Aggiornato:** 24 novembre 2026
+**Aggiornato:** 10 dicembre 2026
 
-**Scopo:** ripetere la verifica della catena Base → RTCM → Rover → ricevitore GNSS prima di una corsa di prova con il controllore Pure Pursuit da terminale. Il codice del controllore è presente, ma la corsa completa sul Rover fisico non è confermata.
+Questa guida permette di isolare i guasti lungo la catena Base → Tailscale → Rover → ricevitore GNSS e di interpretare gli arresti RTK durante la riproduzione.
+
+## Diagnosi rapida
+
+Tieni il Rover fermo, con la riproduzione terminata. Esegui i controlli in ordine, sui due Raspberry indicati. Per i primi tre controlli puoi lasciare attivi i servizi. La sonda apre una connessione RTCM aggiuntiva e aspetta il primo blocco di dati per un massimo di 5 secondi dopo la connessione.
+
+### 1. Sulla Base (`antenna`)
+
+```bash
+tailscale ip -4
+systemctl is-active base.service
+sudo ss -ltnp 'sport = :5000'
+sudo journalctl -u base.service --since '15 minutes ago' --no-pager -n 40
+python3 - 127.0.0.1 5000 <<'PY'
+import socket
+import sys
+
+try:
+    with socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3) as sock:
+        print("TCP aperto", flush=True)
+        sock.settimeout(5)
+        try:
+            data = sock.recv(4096)
+        except socket.timeout:
+            sys.exit("Nessun byte RTCM entro 5 s")
+        print(f"Byte RTCM ricevuti: {len(data)}")
+except OSError as exc:
+    sys.exit(f"Errore TCP: {exc}")
+PY
+```
+
+Annota l'IP Tailscale. Attesi `active`, una porta `5000` in ascolto e un conteggio di byte maggiore di zero. Il test locale usa la configurazione standard, con la Base in ascolto su tutte le interfacce. Se `ss` mostra un bind a un singolo indirizzo, usa quell'indirizzo nella sonda. Se non c'è ascolto, leggi i log di avvio di `base.service`. Se c'è ascolto ma la sonda non riceve byte, cerca errori `[SERIALE]` e verifica il ricevitore della Base.
+
+### 2. Dal Rover (`terminator`) verso la Base
+
+```bash
+read -rp 'IP Tailscale della Base: ' BASE_IP
+tailscale ping --c=3 "$BASE_IP"
+```
+
+Ripeti il blocco da `python3` a `PY` del punto 1 sostituendo `127.0.0.1` con `"$BASE_IP"` nella prima riga. Il conteggio atteso è maggiore di zero. Se i byte arrivano sulla Base ma non sul Rover, usa il messaggio della sonda per delimitare il problema. Un rifiuto della connessione indirizza verso indirizzo, porta o bind. Se la sonda scade senza mostrare `TCP aperto`, verifica connettività Tailscale, regole di accesso e firewall per TCP `5000`. Anche con `tailscale ping` riuscito, la porta può essere irraggiungibile. `TCP aperto` seguito da `0` indica che il peer ha chiuso prima di inviare dati. Se la connessione resta aperta senza dati, la sonda stampa `Nessun byte RTCM entro 5 s`. Se usi una porta RTCM personalizzata, sostituisci `5000` in tutti i controlli. Per controllare i tipi di messaggio RTCM usa la [diagnostica GNSS dedicata](#6-diagnostica-con-lo-script-incluso-nel-repository).
+
+### 3. Sul Rover, leggi correzioni e stato GNSS
+
+Con la plancia già aperta e `terminator-rover.service` attivo, campiona lo stato 12 volte. Una richiesta HTTP alla porta `8080` può avviare il servizio tramite il socket se il servizio è fermo.
+
+```bash
+systemctl is-active terminator-rover.service
+sudo journalctl -u terminator-rover.service --since '15 minutes ago' --no-pager -n 60
+for i in {1..12}; do
+  if sample=$(curl -fsS --max-time 3 http://127.0.0.1:8080/api/map/telemetry); then
+    printf '%s\n' "$sample" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d["rtcm"]; print("GNSS:", d["rtk_status"], "età GGA:", d.get("fix_age_seconds"), "s | RTCM:", r["connected"], "byte:", r["bytes_received"], "età:", r["age_seconds"], "s | Abilitato:", r["enabled"], "| Errore:", r["last_error"])'
+  fi
+  sleep 1
+done
+```
+
+Attesi `GNSS: FIX`, RTCM connesso, byte in aumento ed età basse. La riproduzione usa come limiti predefiniti **1,5 s** per il campione GNSS e **4 s** per le correzioni. Il conteggio RTCM del servizio aumenta dopo ogni scrittura riuscita sulla seriale del Rover. Il journal mostra il motivo riportato al termine della corsa.
+
+Se la sonda riceve byte ma il server Rover non riesce a collegarsi, leggi host e porta effettivi del processo attivo. Se `BASE_RTCM_PORT` non compare, il server usa `5000`.
+
+```bash
+ROVER_PID=$(systemctl show -p MainPID --value terminator-rover.service)
+if [ "${ROVER_PID:-0}" -gt 0 ]; then
+  sudo grep -azE '^BASE_(TAILSCALE_HOST|RTCM_PORT)=' "/proc/$ROVER_PID/environ" | tr '\0' '\n'
+fi
+```
+
+### Esiti e interventi
+
+| Esito | Dove intervenire |
+| --- | --- |
+| Base inattiva, porta `5000` assente o zero byte già in locale | Verifica `base.service`, i log `[SERIALE]`, il lettore della Base e la porta configurata. Il solo messaggio `1005` conferma il riferimento della stazione. Per verificare anche le osservazioni cerca i messaggi MSM con la diagnostica dedicata. |
+| Byte sulla Base, timeout o zero byte dal Rover | Controlla l'IP Tailscale attuale, la porta `5000`, il bind della Base e le regole di accesso. Nella prova precedente l'indirizzo LAN andava in timeout e Tailscale funzionava. |
+| Byte nella sonda Rover, `Abilitato: False` o errore di connessione nel server | Verifica `BASE_TAILSCALE_HOST` e `BASE_RTCM_PORT` del servizio Rover, compreso l'eventuale override nel file `rover-01.env`. Confronta host e porta con la sonda riuscita. |
+| Byte nella sonda Rover, errore sulla seriale o nessun campione GGA recente | Sul Rover esegui `readlink -f /dev/serial0` e `sudo fuser -v /dev/ttyS0`. Controlla chi possiede la porta e i log. Per aprire direttamente la seriale usa la procedura dedicata, a servizio e socket fermi. |
+| RTCM connesso, contatore fermo ed età che sale | Ripeti la sonda sia sulla Base sia dal Rover. Il client ritenta dopo circa 3 s in caso di chiusura o errore. Una connessione TCP aperta senza dati può restare in attesa, mentre la riproduzione scarta le correzioni scadute. |
+| RTCM fresco, byte in aumento e GGA recenti, ma `DGPS` o `FLOAT` persistente | Lascia il Rover fermo con cielo libero. Se il FIX non torna, verifica messaggi 1005/MSM, ID stazione e qualità dei segnali con lo script dedicato. Il ricevitore decide lo stato RTK. Anche con il flusso attivo sono stati osservati casi di FLOAT persistente. |
+| Base online sull'Hub o uplink HTTP `401` | Lo stato Hub e il token HTTP riguardano il canale di stato. Per le correzioni verifica il flusso RTCM su TCP `5000`. |
+
+Durante la riproduzione supervisionata, la perdita di `FIX` o di correzioni valide porta subito i comandi a zero. Se i dati tornano validi prima dell'arresto e la presenza operatore resta attiva, la corsa riprende con la rampa. Se la stessa anomalia dura oltre 1 s, la corsa termina. Al ritorno del FIX usa **Riprendi traccia** quando disponibile. Il Rover verifica due nuovi FIX a motori fermi. Vedi la [guida di riproduzione](riproduzione-traccia.md#riprendere-dopo-un-arresto).
 
 ## Configurazione osservata
 
@@ -120,9 +200,11 @@ Se la porta è occupata, individuare il processo prima di terminare servizi. Non
 Con il Rover fermo, chiudi l'eventuale server avviato a mano. Lascia la Base accesa. Sul Raspberry Rover ferma socket e servizio per liberare la seriale, poi avvia la cattura.
 
 ```bash
+read -rp 'IP Tailscale della Base: ' BASE_IP &&
+test -n "$BASE_IP" &&
 cd /home/terminator/Documents &&
 sudo systemctl stop terminator-rover.socket terminator-rover.service &&
-python3 tools/diagnose_gnss.py --base 100.85.248.82 --seconds 180
+python3 tools/diagnose_gnss.py --base "$BASE_IP" --port 5000 --seconds 180
 ```
 
 Lo script usa lo stesso lettore GNSS e client RTCM del server. Le correzioni continuano ad arrivare al ricevitore durante la cattura. La pagina del Rover resta offline e il report JSON viene stampato alla fine. Per ripristinare l'apertura dall'Hub, esegui `sudo systemctl start terminator-rover.socket`.
@@ -144,6 +226,12 @@ La lettura per satellite è stata verificata con frame simulati. Il collaudo sul
 - Il FLOAT si è ripresentato con il server precedente avviato da terminale. Una prova in un punto più aperto è rimasta in FLOAT per tutti i 120 campioni. La causa del FLOAT persistente in quelle prove resta indeterminata.
 - Dopo la reinstallazione e l'attivazione del socket, il server aggiornato si è avviato alla richiesta della pagina. L'operatore ha confermato un FIX stabile per diversi minuti e il ritorno al FIX dopo la prova di avvio dall'Hub. La prova riguardava il riavvio del servizio con il Rover fermo.
 - Scatter Analysis mostrava 267 campioni Rover, CEP di 1,1 cm e 2DRMS di 2,7 cm, con i grafici in centimetri. Questi valori descrivono la dispersione intorno al centro della serie. L'accuratezza assoluta richiede una misura su un punto noto.
+
+## Arresto in FLOAT del 10 dicembre 2026
+
+- Alle 11:54:52 il journal Rover ha registrato `[REPLAY] Arresto: RTK FIX assente (stato FLOAT)`. La mappa mostra lo stato GNSS più recente. Una volta tornato il FIX può quindi mostrarlo mentre la corsa precedente resta terminata.
+- Al controllo successivo il Rover riportava `FIX`, età GGA di circa `0,41 s`, RTCM connesso, età delle correzioni di circa `0,26 s` e nessun errore RTCM. La Base risultava attiva e la porta `5000` era raggiungibile anche tramite il relay Tailscale. Senza campioni RTCM all'ora dell'arresto, la causa del passaggio a FLOAT rimane indeterminata.
+- Il messaggio ricorrente `Uplink HTTP 401` riguarda l'invio dello stato dal Rover alla Base. Nel controllo successivo coesisteva con RTCM attivo e GNSS in FIX.
 
 ## Interpretazione rapida
 

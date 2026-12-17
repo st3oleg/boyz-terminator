@@ -54,6 +54,8 @@ Il test verifica che il socket sia in ascolto e il servizio ancora inattivo. Poi
 
 Il 27 novembre 2026 l'operatore ha confermato l'avvio dall'Hub e il FIX con il Rover fermo. I dettagli sono nella [diagnostica RTK](docs/gap_analisi_risoluzione_GPSRTK.md#verifica-del-27-novembre-2026).
 
+Per isolare una perdita di FIX, un flusso RTCM fermo o un errore sulla seriale, usa la [diagnosi rapida GPS e RTCM](docs/gap_analisi_risoluzione_GPSRTK.md#diagnosi-rapida).
+
 ## Aggiornamento della pagina nel browser
 
 In Chrome su Windows, usa `Ctrl+Shift+F5`, `Ctrl+Shift+R` oppure `Ctrl+F5` per ricaricare la pagina ignorando la cache. Puoi farlo dopo aver aggiornato i file HTML sul Raspberry.
@@ -113,6 +115,8 @@ Il Raspberry deve avere `ffmpeg` nel PATH del servizio Rover. FFmpeg salva il fl
 Il JSON della missione contiene `capture.started_at` e `capture.ended_at` in secondi Unix del Raspberry. Per allineare il video usa i PTS del file MKV a partire da `capture.video.time_origin`. L'ultimo fotogramma può arrivare durante la chiusura del flusso. Il file LiDAR ha un oggetto JSON per pacchetto con `timestamp` assegnato alla ricezione e campioni `[angolo rispetto al Rover in gradi, distanza in mm, confidenza]`. I timestamp di video e LiDAR indicano la ricezione sul Raspberry.
 
 ## Riproduzione supervisionata
+
+Per conservare una prova completa dall’HP, seleziona **Registra tutto** prima di partire. Il Raspberry salva i dati in `missions/`, `missions/media/` e `missions/scostamenti/`. Con overlay temporaneo copia i tre gruppi prima di spegnere. Consulta la [procedura di registrazione](docs/telemetro-lidar.md#registrazione-completa-da-riproduzione) e il [resoconto del 17 dicembre 2026](docs/prove-anello-2026-12-17.md).
 
 La prima prova ad anello è stata riportata il **2 dicembre 2026, nel pomeriggio**. Gli hash HP e Rover, gli orari dei push e il confine tra il giro osservato e le modifiche successive sono nel riferimento [Codice 0 di inizio dicembre](docs/codice-0-inizio-dicembre.md).
 

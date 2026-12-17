@@ -18,9 +18,11 @@ Questa documentazione descrive il repository e il percorso verso un robot RTK pe
 - [Fase 2 dell'hub Ubuntu](fase-2-hub-ubuntu.md): avvio di API, PostgreSQL e dashboard, prova con dispositivi simulati e verifica del ripristino.
 - [Calibrazione motori e dati delle tracce](calibrazione-motori-e-tracce.md): trim differenziale, misure con le ruote riparate e profilo PWM per Pure Pursuit.
 - Preparazione e avvio dall'HP, soglie di arresto, ripresa, Vista di guida e procedura da terminale. [Riproduzione traccia](riproduzione-traccia.md) · [Parametri delle schede web](README_parametri-schede-web.md)
-- [Video, telemetria e rete](video-telemetria-e-rete.md): camere USB/CSI, cinque preset, significato di PING e RTT, diagnosi di latenza e versioni Git discusse.
+- Camere USB/CSI, cinque preset, significato di PING e RTT e prove di latenza. [Video, telemetria e rete](video-telemetria-e-rete.md) · [Ritardo video da remoto, problema aperto](video-telemetria-e-rete.md#problemi-non-risolti)
 - Collegamento BLE, acquisizione CSV e prova di ricarica sul Raspberry del rover. [WitMotion WT9011DCL](witmotion-wt9011dcl-raspberry.md)
-- [Visione, LiDAR e fusione sensori](gap-visione-lidar-fusione.md): configurazione riferita e funzioni ancora da progettare o verificare.
+- [Visione, LiDAR e fusione sensori](gap-visione-lidar-fusione.md) distingue implementazioni, misure e verifiche aperte.
+- [Telemetro e registrazione completa](telemetro-lidar.md) descrive sensori, geometria, file e sincronizzazione.
+- [Prove AnelloFilari1 del 17 dicembre 2026](prove-anello-2026-12-17.md) raccoglie i risultati, la procedura di copia e il piano di analisi offline.
 - [Piano di prova per il rilevamento ostacoli](piano-prove-ostacoli.md): test statici su Antenna, visione in Riproduzione e successiva integrazione LiDAR.
 - [Piano di unificazione del rilievo](piano-unificazione-rilievo.md): proposta storica per GCS, Rover e Base, distinta dal software già implementato.
 

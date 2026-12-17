@@ -1,6 +1,6 @@
 # Video, PING della telemetria e rete del Rover
 
-Stato del codice e osservazioni discusse il 23 novembre 2026. Le misure riportate dall'operatore sono indicazioni sul campo, non benchmark ripetuti sul Raspberry.
+Osservazioni sul campo del 23 novembre e del 9 dicembre 2026. Il [ritardo video da remoto](#problemi-non-risolti) resta aperto.
 
 ## Camere e indirizzi
 
@@ -66,6 +66,88 @@ Per isolare il problema, annotare nello stesso intervallo: PING di Autopilota, R
 
 L'hotspot del telefono può essere influenzato da copertura cellulare, carico, risparmio energetico o temperature anomale. Il ritorno a temperatura normale non è di per sé una causa probabile di peggioramento; caldo e freddo estremi possono invece limitare il telefono. [Indicazioni Google sulla temperatura durante l'hotspot](https://support.google.com/pixelphone/answer/15679416), [indicazioni Apple sulla temperatura](https://support.apple.com/en-us/118431).
 
+## Problemi non risolti
+
+### Il video delle EMEET arriva fino a 3 secondi dopo il movimento
+
+Il 9 dicembre, in Autopilota sull'HP, la bussola seguiva la rotazione del Rover prima che il movimento fosse visibile sulla EMEET USB 1. L'operatore ha riferito fino a circa 3 secondi di ritardo tra la pressione del tasto e il movimento visibile, mentre i comandi e la bussola rispondevano prima. In due prove con Lenovo e Raspberry sullo stesso hotspot non ha percepito il ritardo video. Il problema si è ripresentato in teleoperazione da remoto.
+
+#### Scarto degli orologi corretto
+
+- Prima della sincronizzazione la plancia mostrava `PING 3029 ms` e, per l'ultimo comando, RTT di 183 ms e andata stimata di 92 ms. Il PING confronta gli orologi del Lenovo e del Raspberry a ogni messaggio di telemetria. Il flusso MJPEG mostra i JPEG ricevuti senza programmare la visualizzazione in base all'orologio del Raspberry.
+- Il test NTP verso l'HP dal Lenovo, `w32tm /stripchart /computer:stefano-hp-notebook.taildc6798.ts.net /dataonly /samples:10`, ha dato `0x80072746` in tutti i campioni. Sul Raspberry `chronyd -Q` ha restituito `command not found`. L'HP non è stato configurato come riferimento orario in questa prova.
+- Da PowerShell sul Lenovo, SSH con `BatchMode=yes` ha restituito `Permission denied`. SSH interattivo con password ha permesso di leggere cinque timestamp del Rover. Prima della sincronizzazione, i campioni erano compresi tra −3036 e −2944 ms, con mediana di −2989 ms. Il confronto include il tempo di transito SSH.
+- Dopo `sudo timedatectl set-ntp true`, il Raspberry riportava `System clock synchronized: yes` e `NTP service: active`. Sul Lenovo, in PowerShell come amministratore, `Start-Service W32Time` seguito da `w32tm /resync` ha restituito esito positivo per la risincronizzazione. Il successivo `w32tm /query /status` ha restituito `0x80070426` perché il servizio risultava fermo al momento della lettura.
+- La misura SSH ripetuta ha dato valori tra −142 e −51 ms. Il PING della plancia è sceso a 54–108 ms negli screenshot e, secondo l'operatore, era coerente con la risposta della bussola. Il ritardo visibile del video è rimasto. Un altro screenshot riportava RTT di 773 ms e andata stimata di 386 ms per l'ultimo comando.
+
+Per ripetere la misura dal **Lenovo**, in PowerShell con accesso SSH al Rover:
+
+```powershell
+ssh -o ConnectTimeout=5 terminator@100.73.187.83 'for i in 1 2 3 4 5; do date +%s%3N; sleep 1; done' |
+    ForEach-Object {
+        if ($_ -match '^\d+$') {
+            $lenovo = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            "Rover meno Lenovo: $([long]$_ - $lenovo) ms"
+        }
+    }
+```
+
+#### Percorso di rete verificato
+
+- `tailscale status` sul Lenovo mostrava il Rover attivo tramite `relay "fra"`. `tailscale netcheck` riportava `UDP: true` su entrambi, `MappingVariesByDestIP: false` sul Raspberry e `true` sulla prima rete del Lenovo. Il Lenovo indicava UPnP e un dispositivo che rispondeva alla discovery da un indirizzo diverso dal gateway. Questi dati non individuano da soli il lato che impedisce la connessione diretta.
+- Cambiando rete al Lenovo, tutti e dieci i tentativi di `tailscale ping 100.73.187.83` sono rimasti su `DERP(fra)`, tra 105 e 396 ms, con esito `direct connection not established`. Le reti, riferite come gemelle, funzionavano nelle prove singole. Non è stato registrato un confronto remoto con collegamento `direct`.
+- L'HP ospita la pagina. Nella configurazione documentata, il browser raggiunge il Rover su Tailscale Serve per WebSocket e video. Il relay è un candidato per il ritardo da remoto. La saturazione della RAM era un'ipotesi iniziale e non sono state raccolte misure di memoria o swap che la confermino. [Percorso della plancia e del video](https://github.com/st3oleg/HP-linux/blob/main/docs/hub-dispositivi.md)
+
+#### Preset, peso dei JPEG e prova a 4 fps
+
+Cambiare camera da USB 1 a USB 2 e tornare a USB 1 per riaprire lo stream non ha prodotto un miglioramento apprezzabile. **Bilanciato** rendeva il video più reattivo di **Sole forte**, ma l'operatore riferiva che l'immagine in **Bilanciato** e **Diurno** non era leggibile nella scena della prova. **Sole forte** e **Bilanciato** hanno entrambi gain `0` e cambiano l'esposizione rispettivamente a 0,5 e 8 ms. La plancia riportava `exp 5, gain 0` per entrambe le USB in Sole forte.
+
+Misure sulla USB 1 con risoluzione 640×480 e limite iniziale di 15 fps. Il peso è la media di cinque richieste locali a `/snapshot`. Gli FPS provengono da una lettura di `/state` per preset.
+
+| Preset | JPEG medio | FPS catturati | FPS riportati per il client |
+|---|---:|---:|---:|
+| Sole forte | 76,0 kB | 14 | 7 |
+| Diurno | 19,2 kB | 14 | 14 |
+| Bilanciato | 11,8 kB | 13 | 14 |
+| Notte | 6,9 kB | 14 | 14 |
+| Notte+ | 7,0 kB | 9 | 8 |
+
+Con Sole forte il JPEG medio pesava circa 6,4 volte quello di Bilanciato. In base ai campioni, quattro JPEG al secondo in Sole forte corrispondono a circa 2,4 Mbit/s di immagini, escluso l'overhead. Il commit [`b36e531`](https://github.com/st3oleg/boyz-terminator/commit/b36e531) ha portato a 4 fps il limite di entrambe le USB. Dopo l'aggiornamento sul Rover, per USB 1 lo stato riportava `desired_fps: 4`, `captured_fps: 4`, `queued_fps: 3` e 3 fps per il client. L'operatore osservava ancora un ritardo visibile fino a circa 3 secondi. Il limite a 4 fps da solo non ha risolto il problema.
+
+Sul **Raspberry**, per ripetere la misura con la stessa inquadratura e un preset alla volta:
+
+```bash
+for i in 1 2 3 4 5; do
+  curl -fsS --max-time 3 -o /dev/null -w '%{size_download} byte\n' http://127.0.0.1:8081/snapshot
+  sleep 1
+done
+curl -fsS http://127.0.0.1:8081/state
+```
+
+#### Confronto con i test separati di motori e videocamere
+
+L'operatore ha riferito una risposta visiva nettamente più rapida usando il test motori da terminale SSH e la pagina di prova video all'indirizzo `http://100.73.187.83:8081`. Lo screenshot mostra la USB 1 come camera principale e il pulsante **10 fps** selezionato. Il file che corrisponde alla schermata è [`tests/test_camera.py`](../tests/test_camera.py), indicato dall'operatore come `test_videocamera.py`. Il confronto è qualitativo. Manca una misura della latenza del fotogramma a parità di percorso di rete, risoluzione e preset.
+
+| Aspetto | Test separati | Autopilota |
+|---|---|---|
+| Percorso video | Browser → server HTTP Python del test sulla porta `8081`. Le USB sono servite da `ustreamer` in locale sulle porte `8082` e `8083`. | Browser → Tailscale Serve HTTPS sul Rover → stream USB di `ustreamer`. L'HP serve la pagina. |
+| Acquisizione USB | `ustreamer` richiede 1280×720 a 15 fps con due worker. Il test non applica i preset di esposizione di Autopilota. | `ustreamer` richiede 640×480 a 4 fps. Autopilota applica il preset selezionato tramite WebSocket e V4L2. |
+| Invio dei JPEG | Un thread per camera legge lo stream locale e sovrascrive il JPEG precedente. Il server prende l'ultimo JPEG disponibile a ogni iterazione e salta i doppioni. | Il browser visualizza lo stream MJPEG di `ustreamer` senza il buffer Python del test. |
+| Comandi di movimento | [`tests/test_motori.py`](../tests/test_motori.py) legge i tasti nel terminale SSH e scrive direttamente il PWM con `lgpio`. | I comandi arrivano via WebSocket. Per i gradini, il watchdog gestisce una rampa di 0,5 s che inizia dopo 150 ms di attesa. |
+
+Il selettore **10 fps** cambia il ritmo con cui il server del test controlla se c'è un nuovo JPEG. Il valore a schermo non misura gli FPS ricevuti. Anche la banda di **circa 460 KB/s** è una stima basata su dimensioni fisse. Nello screenshot, i **628 ms** del test video sono il tempo di risposta HTTP di `/api/ping`. I **290 ms** del test motori sono il ping ICMP verso il client SSH. Entrambe le misure sono distinte dal tempo tra movimento e visualizzazione del fotogramma.
+
+La rampa spiega una possibile differenza tra pressione del tasto e inizio del movimento. Il ritardo osservato dopo che la bussola ha iniziato a ruotare riguarda il percorso video. Nel test, tenere solo l'ultimo JPEG evita di conservare una coda di fotogrammi **prima** dell'invio. I dati già consegnati a TCP possono ancora accumularsi. Resta da capire quanto incidano la modalità di invio, il percorso HTTPS e i JPEG del preset Sole forte.
+
+#### Verifiche ancora da fare
+
+Con il servizio normale attivo, il test video chiuso, il Rover fermo e i motori disarmati, inquadrare un cronometro con la USB 1. Sul Lenovo confrontare **uno alla volta** lo [stream di produzione via HTTP diretto](http://100.73.187.83:8081/stream), lo [stesso stream via Tailscale Serve HTTPS](https://terminator.taildc6798.ts.net/video/usb1/stream) e Autopilota. Mantenere la stessa rete, inquadratura e preset **Sole forte**. Verificare che il preset resti applicato passando da una prova all'altra. Chiudere ogni stream prima di aprire il successivo per evitare di alterare il traffico.
+
+- Se il ritardo compare solo via HTTPS, indagare il percorso Tailscale Serve. Se compare su entrambi gli stream di produzione, confrontarli con l'invio dell'ultimo JPEG usato dal test, a parità di esposizione, risoluzione e frequenza di acquisizione. Se gli stream di produzione sono rapidi e Autopilota resta indietro, verificare l'effetto della plancia e delle miniature.
+- La [foto singola della USB 1](https://terminator.taildc6798.ts.net/video/usb1/snapshot) resta ferma dopo il caricamento. Valutarla appena compare dopo **Ctrl+Maiusc+R**. L'operatore ha riferito che, lasciata aperta, sembrava più vecchia del video. Manca un confronto misurato al momento del caricamento.
+- Durante la prova annotare ritardo video, PING della telemetria, preset, FPS per il client e risultato di `tailscale ping 100.73.187.83` e `tailscale status`. Se si ottiene un collegamento diretto, ripetere con la stessa inquadratura per confrontarlo con DERP.
+- In questa ricognizione era stato proposto uno stream WebSocket con una sola richiesta alla volta. L’esito delle prove successive è nella sezione del 15 dicembre.
+
 ## Prove video del 15 dicembre 2026
 
 La pagina **Prova video WS** sull’HP riceve JPEG della Emeet 1 da un collegamento separato dal radiocomando. Richiede un fotogramma alla volta e mostra gli FPS effettivamente disegnati. Le prime interruzioni erano dovute a JPEG USB 1 rifiutati per i byte aggiuntivi dopo il marcatore di fine immagine. Il server ora taglia quei byte. USB 1 e USB 2 hanno risposto con HTTP 200 dagli snapshot sulle porte `8081` e `8082`. Il preset **Sole forte** sulla sola USB 1 è stato confermato con lettura `exp 5`, pari a 0,5 ms, e `gain 0`. Entrambi i collegamenti della pagina si riconnettono automaticamente e la guida è disponibile quando video e controllo sono aggiornati. Dopo una caduta serve una nuova pressione per riprendere la marcia.
@@ -110,8 +192,10 @@ Su una copia Git che contiene quei commit, `git switch main` torna al ramo corre
 
 ## Registrazione in Riproduzione
 
-Dalla pagina HP puoi attivare **Registra traccia + LiDAR + USB 1** a Rover collegato. Con guida ferma il pulsante prepara la registrazione per la partenza. In marcia avvia un nuovo file dalla posizione corrente. Verifica che la USB 1 sia la camera desiderata, che il COIN-D6 sia libero e che i tre contatori aumentino. **Termina registrazione** lascia invariata la guida. STOP e la fine della corsa portano prima i motori in neutro, poi richiedono la chiusura della registrazione. Alla ripresa verifica lo stato del pulsante.
+In Riproduzione sotto i download scegli **Registra traccia + LiDAR + USB 1** oppure **Registra tutto**. La seconda modalità aggiunge sul Raspberry la traccia di riferimento e il registro guida. Entrambe salvano USB 1 in MKV con fotogrammi MJPEG indipendentemente dallo streaming WebRTC. Con guida ferma il pulsante prepara la registrazione per la partenza. In marcia avvia un nuovo file dalla posizione corrente. Verifica che la USB 1 sia la camera desiderata, che il COIN-D6 sia libero e che i tre contatori aumentino. **Termina registrazione** lascia invariata la guida. STOP e la fine della corsa portano prima i motori in neutro, poi richiedono la chiusura della registrazione. Alla ripresa verifica lo stato del pulsante.
 
 Il Raspberry salva in `missions/` un JSON con nome della missione di origine, FIX validi distinti, tempi e prua, e in `missions/media/<id>/` gli allegati disponibili. Il JSON descrive la traiettoria dell'antenna GNSS. Le orme visibili nel filmato e la posizione delle ruote richiedono una verifica geometrica separata. Il registratore usa la stessa base temporale e gli stessi formati di Autopilota. La disponibilità degli allegati si verifica dopo il salvataggio. Sotto 256 MiB liberi oppure dopo 10.000 FIX la registrazione si interrompe. I controlli di spazio sono periodici.
+
+Conserva anche i file in `missions/scostamenti/` e il registro guida nella cartella multimediale. La [registrazione completa](telemetro-lidar.md#registrazione-completa-da-riproduzione) documenta le associazioni. La [copia della giornata](prove-anello-2026-12-17.md#copia-su-windows) verifica i contenuti tramite SHA-256.
 
 Sincronizza da **Registrazioni** sull'HP e scarica anche MKV e JSONL prima di riavviare un Raspberry con overlay temporaneo. [Analisi su Windows](../Visione/README_Visione.md). La funzione è passiva, senza interventi di arresto per gli ostacoli. Esegui le verifiche di acquisizione in condizioni controllate e senza persone nella traiettoria.
