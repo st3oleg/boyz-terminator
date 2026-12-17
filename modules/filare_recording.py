@@ -1,12 +1,11 @@
 import asyncio
 import json
-import os
 import re
 import threading
 import time
 from pathlib import Path
 
-from modules.lidar_coin_d6 import BAUD_RATE, DEFAULT_PORT, CoinD6Decoder
+from modules.lidar_live import lidar
 
 
 CAMERA_STREAMS = {
@@ -148,38 +147,20 @@ class FilareRecording:
             self.video_error = f"Salvataggio video non riuscito ({exc.strerror or type(exc).__name__})"
 
     def _record_lidar(self):
-        try:
-            import serial
-        except ImportError:
-            self.lidar_error = "pySerial non disponibile sul Raspberry"
-            return
-
         destination = self.directory / ARTIFACTS["lidar"][0]
         temporary = destination.with_suffix(".part")
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            port = os.environ.get("ROVER_LIDAR_PORT", DEFAULT_PORT)
-            with serial.Serial(port, BAUD_RATE, timeout=0.1, exclusive=True) as sensor, \
-                    temporary.open("x", encoding="utf-8") as stream:
-                sensor.reset_input_buffer()
-                decoder = CoinD6Decoder()
-                last_packet = time.monotonic()
-                while not self.stop_event.is_set():
-                    data = sensor.read(min(sensor.in_waiting, 4096) or 64)
-                    timestamp = time.time()
+            with lidar.packets(self.stop_event) as packets, temporary.open("x", encoding="utf-8") as stream:
+                for timestamp, samples in packets:
                     if self.stop_event.is_set():
                         break
-                    for _, samples in decoder.feed(data):
-                        compact = [(round(angle, 4), distance, confidence) for angle, distance, confidence in samples]
-                        stream.write(json.dumps({"timestamp": timestamp, "samples": compact},
-                                                separators=(",", ":")) + "\n")
-                        self.lidar_packets += 1
-                        last_packet = time.monotonic()
-                    if time.monotonic() - last_packet > 3:
-                        self.lidar_error = "Nessun dato dal LiDAR negli ultimi 3 secondi"
-                        break
+                    compact = [(round(angle, 4), distance, confidence) for angle, distance, confidence in samples]
+                    stream.write(json.dumps({"timestamp": timestamp, "samples": compact},
+                                            separators=(",", ":")) + "\n")
+                    self.lidar_packets += 1
         except (OSError, ValueError) as exc:
-            detail = getattr(exc, "strerror", None) or type(exc).__name__
+            detail = getattr(exc, "strerror", None) or str(exc)
             self.lidar_error = f"Acquisizione LiDAR interrotta ({detail})"
 
         try:

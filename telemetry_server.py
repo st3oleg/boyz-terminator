@@ -48,6 +48,7 @@ from modules.motor_ramp import TeleopMotorRamp
 from modules.gcs_presence import GCS_PROTOCOL, GCS_PRESENCE_PERIOD_S, GCS_SEND_TIMEOUT_S, GcsPresence
 from modules.mission_archive import mission_body, persist_mission, save_local_mission
 from modules.replay_recorder import ReplayRecorder
+from modules.lidar_live import lidar
 from modules.filare_recording import ARTIFACTS, CAMERA_STREAMS, FilareRecording, artifact_path
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
@@ -488,6 +489,14 @@ web_replay = WebReplay(
 
 
 # --- GESTIONE FILE E ROTTE HTTP ---
+
+async def handle_telemetro(request):
+    return web.FileResponse(Path(STATIC_DIR) / "telemetro.html")
+
+
+async def handle_lidar_live(request):
+    return web.json_response(lidar.snapshot(), headers={"Cache-Control": "no-store"})
+
 
 async def handle_health(request):
     return web.json_response({"status": "ready"}, headers={"Cache-Control": "no-store"})
@@ -1753,6 +1762,7 @@ async def on_cleanup(app):
     global base_uplink_task_handle, base_state_task_handle
     global hub_reporter, hub_task_handle
 
+    await asyncio.to_thread(lidar.close)
     tasks = (base_uplink_task_handle, base_state_task_handle, rtcm_task_handle, hub_task_handle)
     for task in tasks:
         if task:
@@ -1790,6 +1800,8 @@ app = web.Application()
 
 # Rotte Pagine Web
 app.router.add_get('/healthz', handle_health)
+app.router.add_get('/telemetro.html', handle_telemetro)
+app.router.add_get('/api/lidar/live', handle_lidar_live)
 app.router.add_get('/api/map/telemetry', handle_map_telemetry)
 app.router.add_get('/api/map/scatter', handle_scatter_samples)
 app.router.add_get('/', handle_index)

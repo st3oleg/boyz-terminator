@@ -1,0 +1,22 @@
+# Telemetro LiDAR dal vivo · fase 7.3.2
+
+La pagina `/telemetro.html` del servizio Rover usa il COIN-D6 in sola lettura. Puoi aprirla direttamente tramite Tailscale Serve o usare il collegamento **Telemetro LiDAR** in Riproduzione sull'HP. La pagina non richiede una missione né una connessione di guida. Aprire il servizio web può attivare il servizio del Rover tramite il socket di sistema.
+
+## Prima misura
+
+1. Tieni il Rover fermo, con trazione disabilitata. Chiudi il vecchio programma diagnostico `tests/test_lidar.py` sulla porta 8085 che usa la stessa seriale. Verifica che il palo intersechi il piano di scansione, circa 74 cm dal terreno.
+2. Allinea un palo con la prua. Controlla che il punto compaia nel settore verde e che la lettura corrisponda alla distanza orizzontale misurata dall'asse del sensore alla superficie del palo. Ripeti cambiando distanza. Il valore frontale è il ritorno più vicino nel settore e nella scala scelti. Può appartenere a un altro oggetto.
+3. Per misurare due pali scegli una scala che li comprenda entrambi. Tocca il ritorno A per fermare l'immagine, poi il ritorno B. A e B sono distanze dal sensore. A ↔ B è la distanza piana tra i due ritorni. Azzera conserva l'immagine ferma, Riprendi vista torna alle misure live.
+4. Ripeti su più scansioni e annota eventuali punti intermittenti. Controlla il verso destra/sinistra e lo zero con un riferimento fisico. I ritorni sono sulle superfici, non sugli assi dei pali.
+
+## Riferimenti del vigneto
+
+L'operatore indica 4,80 m tra pali di ferro consecutivi, con tre piante intermedie e una pianta in corrispondenza del palo per ciascun tratto. L'interfaccia confronta la misura con 4,80 m senza correggerla né presumere che i punti siano pali. La spaziatura effettiva delle singole piante resta da verificare. La quota della persona e la corrispondenza tra immagine e raggi non sono state determinate.
+
+## Dati e limiti
+
+`GET /api/lidar/live` restituisce angoli in gradi rispetto alla prua, distanze in millimetri, qualità grezza e anzianità in millisecondi. L'anteprima conserva l'ultimo campione per settore di mezzo grado nei 150 ms precedenti e scarta distanze fino a 80 mm. Non è una scansione istantanea. Il browser sospende le richieste a vista ferma o scheda nascosta e scarta dati in ritardo. In caso di assenza di punti, controlla scala, qualità, altezza e riflettività del bersaglio. Un oggetto basso può restare invisibile.
+
+Un lettore condiviso apre `ROVER_LIDAR_PORT` (predefinita `/dev/ttyUSB0`) a 230400 baud quando serve. La registrazione riceve tutti i campioni senza filtro grafico e conserva il formato JSONL. Senza registrazione il lettore rilascia la porta circa due secondi dopo l'ultima richiesta. Più schede usano lo stesso lettore. Nessuna funzione di identificazione, fusione con la camera o arresto è attiva nel telemetro.
+
+Verifica senza hardware con `python -m unittest discover -s tests -p test_lidar_live.py`.

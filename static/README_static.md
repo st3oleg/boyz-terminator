@@ -18,5 +18,6 @@ Per grafici e campioni parti da [scatter_analysis.html](scatter_analysis.html). 
 - [riproduzione.js](riproduzione.js)
 - [runtime-config.js](runtime-config.js)
 - [scatter_analysis.html](scatter_analysis.html)
+- [telemetro.html](telemetro.html) - [Misure LiDAR dal vivo](../docs/telemetro-lidar.md)
 - [vigneto.html](vigneto.html)
 - [vineyard.js](vineyard.js)
