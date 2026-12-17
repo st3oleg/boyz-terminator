@@ -1,4 +1,4 @@
-# Telemetro LiDAR dal vivo · fase 7.3.2
+# Telemetro LiDAR dal vivo e centraggio corsia
 
 La pagina `/telemetro.html` del servizio Rover usa il COIN-D6 in sola lettura. Puoi aprirla direttamente tramite Tailscale Serve o usare il collegamento **Telemetro LiDAR** in Riproduzione sull'HP. La pagina non richiede una missione né una connessione di guida. Aprire il servizio web può attivare il servizio del Rover tramite il socket di sistema.
 
@@ -12,6 +12,22 @@ La pagina `/telemetro.html` del servizio Rover usa il COIN-D6 in sola lettura. P
 ## Riferimenti del vigneto
 
 L'operatore indica 4,80 m tra pali di ferro consecutivi, con tre piante intermedie e una pianta in corrispondenza del palo per ciascun tratto. L'interfaccia confronta la misura con 4,80 m senza correggerla né presumere che i punti siano pali. La spaziatura effettiva delle singole piante resta da verificare. La quota della persona e la corrispondenza tra immagine e raggi non sono state determinate.
+
+## Centraggio corsia in osservazione
+
+Apri il telemetro in una finestra visibile anche durante Riproduzione. Attiva **Centraggio corsia**. Il browser stima i filari verdi e la mezzeria gialla tratteggiata. La linea bianca indica la prua e il segmento arancione indica lo scarto laterale. Il calcolo usa la qualità minima selezionata. Raggio e settore frontale non cambiano la stima.
+
+Lo scarto in metri è (distanza SX − distanza DX) / 2. Un valore positivo indica il LiDAR a destra della mezzeria. L'angolo positivo indica la prua orientata a destra rispetto ai filari. Verifica a Rover fermo le due distanze perpendicolari con un metro e controlla la posizione del sensore rispetto all'asse del telaio. La misura riguarda il centro del LiDAR. La guida resta indipendente.
+
+Il modello cerca segmenti locali entro 6 m avanti e indietro, tra 0,45 e 2,65 m per lato. Confronta ipotesi ricavate da coppie di punti, con tolleranza laterale di 15 cm e un voto per fascia di 40 cm. Richiede almeno tre fasce per lato su almeno 2 m, con direzioni concordi entro 7°. Stima quindi due rette parallele ai minimi quadrati. Scarta larghezze fuori da 2,20–3,80 m e dispersioni quadratiche medie superiori a 11 cm per lato. Questi limiti sono sperimentali. I 3 m tra filari e i 4,80 m tra pali sono indicativi.
+
+Un supporto buono richiede almeno cinque fasce su 3 m per lato e dispersione inferiore a 7 cm. Anche una stima con buon supporto può risentire di vegetazione, ostacoli o svolte. Il trattino indica stima assente. Nessun valore precedente viene riutilizzato.
+
+**Salva CSV** esporta fino a 18.000 campioni recenti in memoria nella scheda, con ora UTC di ricezione del browser, misure, supporto o motivo di scarto e filtro qualità. Salva prima di ricaricare o chiudere. Vista ferma, scheda nascosta, funzione disattivata e perdita del collegamento interrompono la raccolta. Il CSV non è sincronizzato con RTK. La registrazione originale sul Rover resta invariata.
+
+### Verifiche locali
+
+Esegui `node tests/test_telemetro_lane.cjs` per i casi sintetici. Passa uno o più percorsi JSONL per simulare il campionamento a 5 Hz con finestre di 150 ms. Il test scrive un CSV per cartella in `Visione/risultati`. Sui segmenti A–D del 17 dicembre 2026 la stima era disponibile in 1.769 finestre su 2.478. La precisione assoluta richiede ancora una prova sul campo.
 
 ## Dati e limiti
 

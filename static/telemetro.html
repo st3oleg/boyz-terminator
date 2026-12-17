@@ -16,6 +16,9 @@ button:disabled{opacity:.55;cursor:default}#freeze{background:#b4ed78;color:#102
 #state{color:#ffd084}#state[data-mode=live]{color:#b4ed78}strong{font-size:clamp(26px,4vw,40px);color:#b4ed78;line-height:1.15}
 #delta{font-size:26px;color:#75dfea}output{display:block}#a,#b{border-left:3px solid #ffcf74;padding-left:9px}#b{border-color:#75dfea}
 footer{padding:16px 0 24px}select{font-size:15px}
+#laneOffset{color:#ffcb78;font-size:30px}
+#laneInfo{display:grid;gap:7px}#laneInfo[hidden]{display:none}
+#laneToggle{accent-color:#b4ed78;width:18px;height:18px;vertical-align:middle}
 @media(max-width:800px){.grid{grid-template-columns:1fr}section{padding:12px}canvas{max-width:60vh}header{padding:10px 0}}
 </style>
 <main>
@@ -32,6 +35,17 @@ footer{padding:16px 0 24px}select{font-size:15px}
 <p id="info"></p>
 </section>
 <aside>
+<section>
+<h2><label style="font:inherit;color:inherit"><input type="checkbox" id="laneToggle" checked> Centraggio corsia</label></h2>
+<div id="laneInfo">
+<strong id="laneOffset">—</strong>
+<output id="laneWidth"></output><output id="laneAngle"></output>
+<p id="laneSupport"></p>
+<p>Scarto del LiDAR dal centro tratteggiato. Filari in verde, prua in bianco. Solo osservazione.</p>
+<div class="row"><button id="exportLane" disabled>Salva CSV</button><small id="count"></small></div>
+<p>Ultimi 18.000 campioni in questa pagina. Raccolta sospesa con vista ferma o nascosta.</p>
+</div>
+</section>
 <section><h2>Ritorno frontale più vicino</h2><strong id="front">—</strong><p id="detail"></p>
 <p>Il settore verde segue la prua. La distanza è misurata dal centro del LiDAR.</p></section>
 <section>
@@ -47,6 +61,61 @@ footer{padding:16px 0 24px}select{font-size:15px}
 </div>
 <footer><p>Le misure A e B indicano le superfici colpite. Per controllare l’interasse confronta punti equivalenti su due pali, a Rover fermo.</p></footer>
 </main>
+<script id="lane-model">
+"use strict";
+// x verso destra, y verso prua, in metri. Una sola ipotesi per coppia
+// di punti e un solo voto per fascia longitudinale di 40 cm.
+function fitSide(points,sign){
+    const cells=new Map();
+    for(const p of points){
+        if(p.x*sign<0.45 || p.x*sign>2.65 || Math.abs(p.y)>6)continue;
+        cells.set(Math.round(p.y/.4)+","+Math.round(p.x/.1),p);
+    }
+    const pts=[...cells.values()].sort((a,b)=>a.y-b.y);
+    let best=null;
+    const stride=Math.max(1,Math.ceil(pts.length/24));
+    for(let i=0;i<pts.length;i+=stride){
+        for(let j=pts.length-1;j>i;j-=stride){
+            const a=pts[i],b=pts[j];
+            if(b.y-a.y<2)break;
+            const m=(b.x-a.x)/(b.y-a.y), c=a.x-m*a.y;
+            if(Math.abs(m)>.47 || sign*c<.55 || sign*c>2.55)continue;
+            const bins=new Map();
+            for(const p of pts){
+                const err=Math.abs(p.x-m*p.y-c), key=Math.round(p.y/.4);
+                if(err<.15 && (!bins.has(key)||bins.get(key).err>err))bins.set(key,{...p,err});
+            }
+            const group=[...bins.values()];
+            if(group.length<3 || group[0].y>1 || group.at(-1).y< -1)continue;
+            const score=group.reduce((sum,p)=>sum+1-2*p.err,0);
+            if(!best || score>best.score)best={score,group};
+        }
+    }
+    if(!best)return null;
+    const g=best.group, n=g.length, span=g.at(-1).y-g[0].y;
+    if(span<2)return null;
+    const x=g.reduce((s,p)=>s+p.x,0)/n,y=g.reduce((s,p)=>s+p.y,0)/n;
+    const xy=g.reduce((s,p)=>s+(p.x-x)*(p.y-y),0);
+    const yy=g.reduce((s,p)=>s+(p.y-y)**2,0);
+    return {x,y,xy,yy,n,span,group:g};
+}
+function estimateLane(points){
+    const l=fitSide(points,-1),r=fitSide(points,1);
+    if(!l||!r)return {error:!l&&!r?"Filari insufficienti":!l?"Filare SX incerto":"Filare DX incerto"};
+    if(Math.abs(Math.atan(l.xy/l.yy)-Math.atan(r.xy/r.yy))>7*Math.PI/180)
+        return {error:"Filari divergenti"};
+    // Pendenza comune con intercette distinte. Distanze perpendicolari.
+    const m=(l.xy+r.xy)/(l.yy+r.yy), norm=Math.hypot(1,m);
+    const left=(m*l.y-l.x)/norm,right=(r.x-m*r.y)/norm,width=left+right;
+    if(width<2.2||width>3.8||Math.min(left,right)<.5)return {error:"Geometria fuori intervallo"};
+    const residual=g=>Math.sqrt(g.group.reduce((s,p)=>s+((p.x-g.x)-m*(p.y-g.y))**2,0)/g.n)/norm;
+    const noise=Math.max(residual(l),residual(r));
+    if(noise>.11)return {error:"Punti troppo dispersi"};
+    const quality=Math.min(l.n,r.n)>=5 && Math.min(l.span,r.span)>=3 && noise<.07?"buono":"limitato";
+    return {left,right,width,offset:(left-right)/2,angle:-Math.atan(m)*180/Math.PI,
+            m,norm,quality,sx:l.n,dx:r.n};
+}
+</script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), ctx=$("map").getContext("2d");
@@ -61,7 +130,52 @@ function point([angle,mm,q,age]){
     const a=angle>180?angle-360:angle,r=mm/1000;
     return {a,r,q,age,x:r*Math.sin(rad(a)),y:r*Math.cos(rad(a))};
 }
-function draw(){
+const historyLane=[];
+$("laneToggle").onchange=()=>draw();
+$("exportLane").onclick=()=>{
+    const header="ricezione_utc,sx_m,dx_m,larghezza_m,scarto_dx_m,prua_dx_gradi,supporto,qualita_min";
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([[header,...historyLane].join("\r\n")],{type:"text/csv"}));
+    link.download="corsia-"+new Date().toISOString().replaceAll(":","-")+".csv";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+};
+function drawLane(k,quality,record){
+    $("laneInfo").hidden=!$("laneToggle").checked;
+    if($("laneInfo").hidden)return;
+    const v=data?estimateLane(data.points.map(point).filter(p=>p.q>=quality)):{error:"Nessun dato recente"};
+    if(record && data){
+        historyLane.push([new Date().toISOString(),...[v.left,v.right,v.width,v.offset,v.angle].map(x=>x?.toFixed(4)),
+            v.error||v.quality,quality].join(","));
+        if(historyLane.length>18000)historyLane.shift();
+        $("exportLane").disabled=false;
+        $("count").textContent=historyLane.length+(historyLane.length===1?" campione":" campioni");
+    }
+    $("laneOffset").textContent="—";
+    $("laneWidth").textContent=$("laneAngle").textContent="";
+    $("laneSupport").textContent=v.error||"";
+    if(v.error)return;
+    const cm=Math.round(v.offset*100);
+    $("laneOffset").textContent=Math.abs(cm)+" cm"+(cm>0?" a destra":cm<0?" a sinistra":"");
+    $("laneWidth").textContent="SX "+fmt(v.left)+" m · DX "+fmt(v.right)+" m · Larghezza "+fmt(v.width)+" m";
+    const angle=Math.round(v.angle*100)/100;
+    $("laneAngle").textContent="Prua rispetto ai filari · "+fmt(Math.abs(angle))+"°"+(angle>0?" DX":angle<0?" SX":"");
+    $("laneSupport").textContent="Supporto "+v.quality+" · "+v.sx+" fasce SX, "+v.dx+" DX";
+    ctx.save();
+    ctx.translate(center,center);
+    ctx.beginPath();ctx.arc(0,0,radius,0,Math.PI*2);ctx.clip();
+    const line=(x,y,u,w,color,size)=>{
+        ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,w);ctx.strokeStyle=color;ctx.lineWidth=size;ctx.stroke();
+    };
+    line(0,0,0,-radius,"#ffffff",2);
+    ctx.rotate(rad(-v.angle));
+    for(const d of [-v.left,v.right])line(d*k,-6*k,d*k,6*k,"#85e692",3);
+    const middle=-v.offset*k;
+    ctx.setLineDash([12,9]);line(middle,-6*k,middle,6*k,"#ffe16a",3);
+    ctx.setLineDash([]);line(0,0,middle,0,"#ff9b43",7);
+    ctx.restore();
+}
+function draw(record=false){
     const range=+$("scale").value,cone=+$("cone").value,quality=+$("quality").value;
     const k=radius/range, x=p=>center+p.x*k,y=p=>center-p.y*k;
     const text=(s,a,b,c="#a8bdca")=>{ctx.fillStyle=c;ctx.fillText(s,a,b);};
@@ -81,6 +195,7 @@ function draw(){
         text(range*i/rings+" m",center+30,center-d+21);
     }
     text("PRUA",460,32);text("SX",22,467);text("DX",896,467);text("RETRO",460,903);
+    drawLane(k,quality,record);
     dot({x:0,y:0},8,"#ffffff");
     shown=data?data.points.map(point).filter(p=>p.r<=range && p.q>=quality):[];
     let closest=null;
@@ -152,7 +267,7 @@ async function poll(){
         if(sample.error)reset(sample.error);
         else if(sample.age_ms===null)reset("Attesa pacchetti");
         else if(!sample.rays||sample.age_ms+latency>400)reset("Dati scaduti");
-        else{data=sample;received=performance.now();banner("● Dal vivo","live");draw();}
+        else{data=sample;received=performance.now();banner("● Dal vivo","live");draw(true);}
     }catch{if(current===epoch)reset("Collegamento interrotto");}
     finally{
         clearTimeout(timeout);
