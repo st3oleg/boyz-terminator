@@ -58,7 +58,7 @@ from modules.geofence_store import save_geofence, load_geofence, list_geofences,
 from modules.csi_camera import CSICamera
 from modules.camera_presets import CAMERA_IMAGE_PRESETS, fit_control_to_range, current_control_value
 from modules.video_jpeg import compact_jpeg
-from modules.web_replay import PROTOCOL as REPLAY_PROTOCOL, WEB_ENTRY_RADIUS_M, WebReplay
+from modules.web_replay import PROTOCOL as REPLAY_PROTOCOL, WEB_ENTRY_RADIUS_M, WebReplay, replay_offset
 
 # Inizializzazione Hardware
 gps = GPSReader(port="/dev/ttyS0", baudrate=115200)
@@ -495,7 +495,9 @@ async def handle_telemetro(request):
 
 
 async def handle_lidar_live(request):
-    return web.json_response(lidar.snapshot(), headers={"Cache-Control": "no-store"})
+    sample = lidar.snapshot()
+    sample["rtk"] = replay_offset(web_replay.owner, time.time())
+    return web.json_response(sample, headers={"Cache-Control": "no-store"})
 
 
 async def handle_health(request):

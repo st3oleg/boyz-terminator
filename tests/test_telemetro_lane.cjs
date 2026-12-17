@@ -2,6 +2,17 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const html=fs.readFileSync(path.join(__dirname,"../static/telemetro.html"),"utf8");
 const source=html.split('<script id="lane-model">')[1].split('</script>')[0];
 const estimate=new Function(source+"\nreturn estimateLane;")();
+const compare=new Function(source+"\nreturn compareOffsets;")();
+const fix={offset_m:-.03,angle_deg:0,fix_age_ms:80,progress_m:12};
+const lane={offset:.1,angle:0};
+assert.equal(compare(lane,fix).delta,.13);
+assert.equal(compare(lane,{...fix,offset_m:.1}).delta,0);
+for(const bad of [null,{error:"stop"},{...fix,fix_age_ms:301},{...fix,angle_deg:12}]){
+    assert.ok(compare(lane,bad).error);
+    assert.equal(compare(lane,bad).delta,undefined);
+}
+assert.equal(compare({error:"assente"},fix).rtk,-.03);
+assert.equal(compare({error:"assente"},fix).delta,undefined);
 function row(d,m=0){
     return [-3,-2,-1,0,1,2,3].map(y=>({x:d*Math.hypot(1,m)+m*y,y}));
 }

@@ -13,7 +13,7 @@ from uuid import uuid4
 from modules.follow_route import (
     FAULT_CONFIRM_S, HOLD_TIMEOUT_S, PERIOD_S, READY_TIMEOUT_S, REJOIN_STATIONARY_TIMEOUT_S,
     RTK_RECOVERY_TIMEOUT_S, RTK_SETTLE_S, SUPERVISED_LOOKAHEAD_M,
-    RouteStop, RoverFollower, angle_delta, replay_parameter_spec, replay_parameters,
+    RouteStop, RoverFollower, angle_delta, replay_parameter_spec, replay_parameters, route_tangent,
 )
 from modules.geofence_store import load_geofence, normalize_geofence
 from modules.pure_pursuit import latlon_to_local_xy
@@ -74,6 +74,34 @@ def rotation_sample(plan):
             return {"target_heading_deg": source["target_heading_deg"],
                     "target_heading_error_deg": source["target_heading_error_deg"]}
     return {}
+
+
+def replay_offset(session, now):
+    """Read the last guidance input without advancing the ordered route."""
+    if session is None or session.stop_reason or session.socket.closed:
+        return {"error": "Riproduzione inattiva"}
+    if not session.comparison_input:
+        return {"error": "Attesa guida sulla traccia"}
+    view, status, fix, sampled, limit = session.comparison_input
+    ordered, progress, pose, heading, connector, plan = view
+    if (connector is not None or plan.get("phase") != "traccia" or plan.get("paused")
+            or plan.get("recovery") or plan.get("pivot_required") or rotation_sample(plan)):
+        return {"error": "Confronto sospeso durante la manovra"}
+    if (status != "FIX" or type(fix) not in (int, float)
+            or not fix <= sampled <= now or not 0 <= now-fix <= min(.30, limit)):
+        return {"error": "Attesa FIX RTK recente"}
+    distance = plan.get("cross_track_error_m")
+    if type(distance) not in (int, float) or not math.isfinite(distance):
+        return {"error": "Scarto RTK assente"}
+    # East/north coordinates. Project onto the right normal of the active segment.
+    x, y = ordered.point_at(progress)
+    tangent = route_tangent(ordered, progress)
+    offset = (pose[0]-x)*math.sin(tangent) - (pose[1]-y)*math.cos(tangent)
+    angle = (math.degrees(tangent)-heading+180) % 360 - 180
+    if not abs(abs(offset)-distance) <= .03 or not abs(angle) <= 35:
+        return {"error": "Proiezione RTK incerta"}
+    return {"offset_m": round(offset, 4), "angle_deg": round(angle, 2),
+            "fix_age_ms": round((now-fix)*1000), "progress_m": round(progress, 2)}
 
 
 def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass):
@@ -228,6 +256,7 @@ class ReplaySession:
         self.interruptions = 0
         self.resume_key = uuid4().hex
         self.guidance_input = None
+        self.comparison_input = None
         self.guidance_frame = None
         self.allow_presence_recovery = False
         self.reconnect_until = 0.0
@@ -941,6 +970,7 @@ class WebReplay:
         stationary_deadline = None
         last_alert_at = None
         session.guidance_input = session.guidance_frame = session.drive_alert = None
+        session.comparison_input = None
         reason = "Validazione scaduta. Verifica di nuovo la posa" if validation else "Attesa avvio scaduta"
         if reconnect_until is not None:
             reason = PRESENCE_EXPIRED
@@ -949,6 +979,7 @@ class WebReplay:
                                  checks=session.checks, validation=validation)
             presence_task = asyncio.create_task(self.publish_presence(session))
             while time.monotonic() < deadline:
+                session.comparison_input = None
                 if session.stop_reason or session.socket.closed:
                     raise RouteStop(session.stop_reason or "Connessione chiusa")
                 tick = time.monotonic()
@@ -1130,6 +1161,9 @@ class WebReplay:
                         heading = follower.heading_deg(imu) % 360
                         session.guidance_input = (follower.ordered, follower.ordered.progress, pose, heading,
                                                   follower.route.path if follower.approaching else None, plan)
+                        session.comparison_input = (session.guidance_input, gps.get("rtk_status"),
+                                                    gps.get("last_update"), now,
+                                                    follower.sensor_limits.get("fix_max_age_s", MAX_FIX_AGE_S))
                     if (not plan.get("paused") and session.replay_input is not None and follower.ordered is not None
                             and follower.entry_progress is None
                             and not (follower.rejoined_at_m is not None and follower.approaching)

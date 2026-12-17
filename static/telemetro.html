@@ -41,7 +41,12 @@ footer{padding:16px 0 24px}select{font-size:15px}
 <strong id="laneOffset">—</strong>
 <output id="laneWidth"></output><output id="laneAngle"></output>
 <p id="laneSupport"></p>
-<p>Scarto del LiDAR dal centro tratteggiato. Filari in verde, prua in bianco. Solo osservazione.</p>
+<p>LiDAR rispetto al centro tratteggiato. Filari in verde, prua in bianco.</p>
+<h2>Riproduzione · confronto RTK</h2>
+<output id="rtkOffset"></output>
+<b id="laneDelta" style="color:#75dfea"></b>
+<p id="compareStatus"></p>
+<p>Solo osservazione · antenna e LiDAR possono avere posizioni diverse sul telaio.</p>
 <div class="row"><button id="exportLane" disabled>Salva CSV</button><small id="count"></small></div>
 <p>Ultimi 18.000 campioni in questa pagina. Raccolta sospesa con vista ferma o nascosta.</p>
 </div>
@@ -99,6 +104,15 @@ function fitSide(points,sign){
     const yy=g.reduce((s,p)=>s+(p.y-y)**2,0);
     return {x,y,xy,yy,n,span,group:g};
 }
+function compareOffsets(v,rtk){
+    if(!rtk || rtk.error)return {error:rtk?.error||"RTK non disponibile"};
+    if(!Number.isFinite(rtk.offset_m)||!Number.isFinite(rtk.angle_deg)||
+       !(rtk.fix_age_ms>=0 && rtk.fix_age_ms<=300))return {error:"FIX non valido"};
+    const result={rtk:rtk.offset_m,age:rtk.fix_age_ms,progress:rtk.progress_m};
+    if(v.error)return {...result,error:"Corsia non disponibile"};
+    if(Math.abs(v.angle-rtk.angle_deg)>10)return {...result,error:"Direzioni divergenti oltre 10°"};
+    return {...result,delta:v.offset-rtk.offset_m};
+}
 function estimateLane(points){
     const l=fitSide(points,-1),r=fitSide(points,1);
     if(!l||!r)return {error:!l&&!r?"Filari insufficienti":!l?"Filare SX incerto":"Filare DX incerto"};
@@ -133,20 +147,30 @@ function point([angle,mm,q,age]){
 const historyLane=[];
 $("laneToggle").onchange=()=>draw();
 $("exportLane").onclick=()=>{
-    const header="ricezione_utc,sx_m,dx_m,larghezza_m,scarto_dx_m,prua_dx_gradi,supporto,qualita_min";
+    const header="ricezione_utc,sx_m,dx_m,larghezza_m,scarto_dx_m,prua_dx_gradi,supporto,qualita_min,rtk_dx_m,lidar_meno_rtk_m,eta_fix_ms,progressiva_m,confronto";
     const link=document.createElement("a");
     link.href=URL.createObjectURL(new Blob([[header,...historyLane].join("\r\n")],{type:"text/csv"}));
     link.download="corsia-"+new Date().toISOString().replaceAll(":","-")+".csv";
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),10000);
 };
+function lateral(value){
+    const cm=Math.round(Math.abs(value)*100);
+    return cm+" cm"+(!cm?"":value>0?" a destra":" a sinistra");
+}
 function drawLane(k,quality,record){
     $("laneInfo").hidden=!$("laneToggle").checked;
     if($("laneInfo").hidden)return;
     const v=data?estimateLane(data.points.map(point).filter(p=>p.q>=quality)):{error:"Nessun dato recente"};
+    const c=compareOffsets(v,data?.rtk);
+    $("rtkOffset").textContent="RTK dalla traccia · "+(c.rtk===undefined?"—":lateral(c.rtk));
+    const deltaCm=c.error?null:Math.sign(c.delta)*Math.round(Math.abs(c.delta)*100);
+    $("laneDelta").textContent="LiDAR − RTK · "+(c.error?"—":(deltaCm>0?"+":"")+deltaCm+" cm");
+    $("compareStatus").textContent=[c.error,c.age===undefined?"":"FIX al campionamento "+c.age+" ms",
+        c.progress===undefined?"":"Progressiva "+fmt(c.progress)+" m"].filter(Boolean).join(" · ");
     if(record && data){
         historyLane.push([new Date().toISOString(),...[v.left,v.right,v.width,v.offset,v.angle].map(x=>x?.toFixed(4)),
-            v.error||v.quality,quality].join(","));
+            v.error||v.quality,quality,c.rtk,c.delta?.toFixed(4),c.age,c.progress,c.error||"OK"].join(","));
         if(historyLane.length>18000)historyLane.shift();
         $("exportLane").disabled=false;
         $("count").textContent=historyLane.length+(historyLane.length===1?" campione":" campioni");
@@ -155,8 +179,7 @@ function drawLane(k,quality,record){
     $("laneWidth").textContent=$("laneAngle").textContent="";
     $("laneSupport").textContent=v.error||"";
     if(v.error)return;
-    const cm=Math.round(v.offset*100);
-    $("laneOffset").textContent=Math.abs(cm)+" cm"+(cm>0?" a destra":cm<0?" a sinistra":"");
+    $("laneOffset").textContent=lateral(v.offset);
     $("laneWidth").textContent="SX "+fmt(v.left)+" m · DX "+fmt(v.right)+" m · Larghezza "+fmt(v.width)+" m";
     const angle=Math.round(v.angle*100)/100;
     $("laneAngle").textContent="Prua rispetto ai filari · "+fmt(Math.abs(angle))+"°"+(angle>0?" DX":angle<0?" SX":"");

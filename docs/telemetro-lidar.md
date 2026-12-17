@@ -23,7 +23,17 @@ Il modello cerca segmenti locali entro 6 m avanti e indietro, tra 0,45 e 2,65 m 
 
 Un supporto buono richiede almeno cinque fasce su 3 m per lato e dispersione inferiore a 7 cm. Anche una stima con buon supporto può risentire di vegetazione, ostacoli o svolte. Il trattino indica stima assente. Nessun valore precedente viene riutilizzato.
 
-**Salva CSV** esporta fino a 18.000 campioni recenti in memoria nella scheda, con ora UTC di ricezione del browser, misure, supporto o motivo di scarto e filtro qualità. Salva prima di ricaricare o chiudere. Vista ferma, scheda nascosta, funzione disattivata e perdita del collegamento interrompono la raccolta. Il CSV non è sincronizzato con RTK. La registrazione originale sul Rover resta invariata.
+**Salva CSV** esporta fino a 18.000 campioni recenti in memoria nella scheda, con ora UTC di ricezione del browser, misure, supporto o motivo di scarto e filtro qualità. Salva prima di ricaricare o chiudere. Vista ferma, scheda nascosta, funzione disattivata e perdita del collegamento interrompono la raccolta. La registrazione originale sul Rover resta invariata.
+
+### Fase 7.3.6 · Confronto con la traccia RTK
+
+Tieni il telemetro visibile accanto a Riproduzione sull'HP. Il confronto compare durante la guida sulla traccia anche se la registrazione video è disattivata. Il servizio legge la posizione dell'antenna usata dalla guida e la proietta sulla normale destra del segmento alla progressiva corrente. Usa il ramo attivo anche se un altro filare è vicino. La misura di guida originale è una distanza senza segno e rimane invariata.
+
+Entrambi gli scarti sono positivi verso destra nel senso di percorrenza. Se il LiDAR è 10 cm a destra della mezzeria e l'antenna 3 cm a sinistra della traccia, **LiDAR − RTK** vale +13 cm. Con riferimenti allineati e sensori coincidenti questo indica una traccia a destra del centro. Montaggio dei sensori, orientamento, vegetazione e tempi diversi possono contribuire alla differenza. Il valore non misura da solo la precisione RTK.
+
+Il telemetro associa a ogni risposta l'ultimo FIX di guida entro 300 ms e nel limite della sessione. I punti LiDAR coprono gli ultimi 150 ms. L'abbinamento è approssimativo. Il confronto si sospende fuori traccia, durante manovre e recuperi, con prua oltre 35° dalla traccia o se il modulo della proiezione differisce di oltre 3 cm dalla distanza usata dalla guida. La differenza resta vuota anche senza corsia o se le direzioni di traccia e filari differiscono di oltre 10°. Le soglie sono sperimentali e valgono solo per la visualizzazione.
+
+Il CSV aggiunge `rtk_dx_m`, `lidar_meno_rtk_m`, `eta_fix_ms`, `progressiva_m` e `confronto`. I campi mancanti restano vuoti. Per una prima verifica scegli un tratto rettilineo e controlla il supporto LiDAR e la continuità del FIX. Le verifiche locali usano dati simulati. Resta da controllare il confronto sul Rover.
 
 ### Verifiche locali
 
