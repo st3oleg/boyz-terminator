@@ -15,18 +15,18 @@ Quote aggiornate il 17 dicembre 2026. Si usa il centro del telaio come origine, 
 
 La [calibrazione motori e tracce](calibrazione-motori-e-tracce.md) indica che l'antenna è centrata lateralmente e arretrata di 5 cm. La misura dell'operatore da centro a centro è di 43 cm e sostituisce la prima stima di circa 40 cm. La posizione del LiDAR rispetto al telaio si ricava da −5 + 43 = +38 cm. La differenza verticale è un limite riferito dall'operatore, non una quota esatta.
 
-### Correzione geometrica da applicare alla memoria
+### Fase 7.3.12 · Compensazione geometrica nella memoria
 
-Nella versione `a0b3a30`, [lane_memory.py](../modules/lane_memory.py) usa la posizione dell'antenna come origine delle scansioni. Questo può spostare i filari ricordati durante una curva. La misura diretta sul telemetro parte già dal centro del LiDAR.
+[La memoria dei filari](../modules/lane_memory.py) trasforma la posizione RTK dell'antenna nella posizione del centro LiDAR. Usa la prua calibrata della bussola al momento di ciascuna osservazione. Quando registra un segmento o un'estremità usa il centro LiDAR di allora. Quando li ridisegna usa il centro LiDAR attuale. La misura diretta sul telemetro parte già dal sensore.
 
-Per una proiezione piana, con prua θ misurata da nord in senso orario, ricavare il centro LiDAR in metri prima di proiettare i raggi e prima di ridisegnare lo storico.
+Per la proiezione piana, con prua θ misurata da nord in senso orario, le coordinate locali in metri sono
 
 - Est LiDAR = Est antenna + 0,43 × sin(θ)
 - Nord LiDAR = Nord antenna + 0,43 × cos(θ)
 
-Con prua nord il LiDAR è 43 cm più a nord, con prua est è 43 cm più a est. Se la posa parte dal centro del telaio, usare invece 0,38 m. Applicare la trasformazione una volta sola. Conservare le coordinate GNSS originali. Per il confronto laterale portare le due misure allo stesso punto del telaio prima di dedurre una correzione della traccia. Sottrarre sempre 43 cm dallo scarto laterale sarebbe errato.
+Con prua nord il LiDAR è 43 cm più a nord dell'antenna, con prua est è 43 cm più a est. La distanza di 38 cm si riferisce invece al centro del telaio. Il calcolo lascia invariati i dati GNSS, i file sensori, il confronto laterale LiDAR − RTK, la traccia e i comandi di guida. Per un futuro ricentraggio occorrerà riferire gli scarti allo stesso punto del telaio.
 
-Verificare su riferimenti fissi con cambi di prua di 90° e 180°. Misurare quanto si spostano le estremità stimate rispetto ai pali. Sui pendii verificare anche rollio, beccheggio e differenza di quota.
+I [test della memoria](../tests/test_lane_memory.py) simulano la rotazione attorno al centro del telaio e verificano che le estremità e i segmenti conservino la posizione nel vigneto. Per il collaudo confrontare i medesimi pali prima e dopo rotazioni di 90° e 180°. La correzione è planimetrica. Restano da valutare l'effetto di rollio e beccheggio sui pendii, la differenza di quota inferiore a 2 cm e lo sfasamento temporale dei sensori.
 
 ## Prima misura
 
@@ -119,7 +119,7 @@ Nel telemetro lascia attiva **Memoria dei filari** e seleziona un raggio di 10 o
 
 Il Rover aggiorna la memoria dalle richieste del telemetro e durante la raccolta automatica degli scarti di Riproduzione anche con la pagina chiusa. Il calcolo usa i ritorni disponibili senza il filtro qualità della pagina. Il servizio mantiene in RAM fino a 32 coppie di segmenti e 8 coppie di estremità per un massimo di 120 secondi. Il riavvio azzera la memoria. Le registrazioni precedenti non vengono caricate nella vista.
 
-La proiezione usa coordinate locali est e nord e la prua della bussola. Serve un FIX RTK entro 1,5 s e una prua IMU calibrata entro 0,5 s. Se mancano, la vista sospende la proiezione. Questi limiti sono distinti dai 300 ms del confronto con la traccia. La versione attuale trascura i [43 cm tra antenna e LiDAR](#geometria-di-montaggio-del-rover). Anche il ritardo del FIX e gli errori della bussola possono spostare i segmenti durante la rotazione.
+La proiezione usa coordinate locali est e nord e la prua della bussola. Serve un FIX RTK entro 1,5 s e una prua IMU calibrata entro 0,5 s. Se mancano, la vista sospende la proiezione. Questi limiti sono distinti dai 300 ms del confronto con la traccia. La memoria compensa i [43 cm tra antenna e LiDAR](#geometria-di-montaggio-del-rover). Il ritardo del FIX e gli errori della bussola possono spostare i segmenti durante la rotazione.
 
 Per acquisire la corsia servono almeno tre osservazioni coerenti con supporto buono in almeno 0,35 s. Dopo aver visto entrambi i lati estendersi per almeno 2,5 m davanti e aver percorso almeno 1 m, il modello cerca due estremità entro 1,8 m in avanti. Le confronta con i punti più avanzati già osservati per evitare di scambiare un vuoto tra piante per la fine del filare. Tre osservazioni ravvicinate e compatibili producono **Possibile fine filare**. Una variazione della prua di almeno 25° rispetto alla corsia oppure il superamento di entrambe le estremità di oltre 50 cm conferma la stima recente. Una svolta senza evidenza sufficiente conserva lo storico senza aggiungere punti arancioni.
 

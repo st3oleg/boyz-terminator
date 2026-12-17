@@ -5,7 +5,7 @@ Aggiornamento del 17 dicembre 2026. Questa sintesi distingue prove su registrazi
 ## Configurazione riferita
 
 - Rover con Raspberry Pi 4, GPS RTK LC29H-DA e IMU. Il LiDAR 2D COIN-D6 è circa 17 cm sopra il rover, alto 57 cm: il suo piano di scansione è quindi a circa **74 cm dal terreno**.
-- Antenna RTK e LiDAR sull'asse longitudinale. L'antenna è 5 cm dietro il centro del telaio. Il LiDAR è 43 cm davanti all'antenna, quindi 38 cm davanti al centro del telaio e meno di 2 cm più alto dell'antenna. La [compensazione geometrica nella memoria](telemetro-lidar.md#geometria-di-montaggio-del-rover) è ancora da applicare.
+- Antenna RTK e LiDAR sull'asse longitudinale. L'antenna è 5 cm dietro il centro del telaio. Il LiDAR è 43 cm davanti all'antenna, quindi 38 cm davanti al centro del telaio e meno di 2 cm più alto dell'antenna. La [compensazione geometrica nella memoria](telemetro-lidar.md#geometria-di-montaggio-del-rover) è attiva dalla fase 7.3.12.
 - Due videocamere USB Emeet sono circa 3 cm sotto il piano LiDAR, indicativamente a 71 cm da terra: una guarda avanti e una indietro. Campo visivo e inclinazione effettivi sono da misurare.
 - Una terza camera CSI OV5647 è su un braccetto regolabile manualmente con viti; la posizione definitiva è ancora da scegliere.
 - Gli encoder ruota sono disponibili a magazzino ma non montati. Prima della riparazione era stato riferito slittamento fra cerchione e copertone; dopo la riparazione restano da quantificare lo slittamento sul fondo e la ripetibilità della trazione.
@@ -21,7 +21,8 @@ Aggiornamento del 17 dicembre 2026. Questa sintesi distingue prove su registrazi
 | 7.3.3–7.3.6 | Stima dei due filari, scarto laterale, angolo e confronto con la traccia RTK |
 | 7.3.7–7.3.9 | CSV automatico, candidati ostacoli nel telemetro e registro compresso GPS, IMU e raggi LiDAR |
 | 7.3.10–7.3.11 | Fine filare e memoria temporanea durante la svolta implementate e provate in simulazione. Collaudo nel vigneto da completare |
-| Sviluppi futuri | Compensazione dei 43 cm, ricentraggio facoltativo, mappa persistente e fusione camera–LiDAR |
+| 7.3.12 | Compensazione dei 43 cm in scrittura e visualizzazione della memoria, verificata in simulazione |
+| Sviluppi futuri | Ricentraggio facoltativo, mappa persistente e fusione camera–LiDAR |
 
 ## Videocamere e visione
 
@@ -67,7 +68,7 @@ La risposta al pericolo deve avvenire a bordo senza dipendere dalla pagina o dal
 
 ## Ordine delle prossime verifiche
 
-1. Compensare i 43 cm e confrontare la posizione degli stessi pali prima e dopo una rotazione. Controllare tempi dei FIX, pacchetti persi e carico del Raspberry.
+1. Verificare la compensazione dei 43 cm sul campo. Confrontare la posizione degli stessi pali prima e dopo una rotazione. Controllare tempi dei FIX, pacchetti persi e carico del Raspberry.
 2. Verificare nel vigneto il riconoscimento delle testate e il riaggancio nella corsia successiva. Confrontare più passaggi e usare i dati originali per valutare il ricentraggio facoltativo.
 3. Calibrare le camere rispetto al LiDAR. Misurare rilevamento, zone cieche e latenza con manichini e distanze note. Tenere separati i dati di prova dalle funzioni di arresto.
 4. Valutare mappa persistente e fusione in osservazione. Restano da validare le risposte ai guasti, la protezione indipendente e le distanze di arresto.

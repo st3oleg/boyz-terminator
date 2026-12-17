@@ -41,7 +41,8 @@ class MemoryTest(unittest.TestCase):
 
     def test_turn_and_return(self):
         self.approach()
-        view = self.observe(4, heading=90)
+        # Keep the LiDAR at the row tips while the antenna rotates behind it.
+        view = self.observe(4.43, heading=90, east=-.43)
         self.assertTrue(view["turning"])
         self.assertGreaterEqual(len(view["lines"]), 2)
         self.assertAlmostEqual(view["ends"][0][0], 0, places=4)
@@ -52,6 +53,21 @@ class MemoryTest(unittest.TestCase):
         self.assertFalse(view["turning"])
         self.assertEqual(len(view["ends"]), 2)
         self.assertGreaterEqual(len(view["lines"]), 4)
+
+    def test_pivot_around_chassis_preserves_world_coordinates(self):
+        self.approach()
+        # Fixed chassis centre at (0, 4.05). The antenna is 5 cm behind it,
+        # the LiDAR 38 cm ahead. The tips are at (+/-1.5, 4.43).
+        for heading in (45, 90, 180, 270, 359, 0):
+            with self.subTest(heading=heading):
+                east, north = math.sin(math.radians(heading)), math.cos(math.radians(heading))
+                view = self.observe(4.05-.05*north, heading=heading, east=-.05*east)
+                self.assertEqual(len(view["ends"]), 2)
+                self.assertGreaterEqual(len(view["lines"]), 2)
+                for tips in (view["ends"], [line[1] for line in view["lines"][-2:]]):
+                    for (right, forward), expected in zip(tips, (-1.5, 1.5)):
+                        self.assertAlmostEqual(right*north+(forward+.38)*east, expected, places=5)
+                        self.assertAlmostEqual(4.05-right*east+(forward+.38)*north, 4.43, places=5)
 
     def test_no_new_fix_or_heading_no_projection(self):
         self.approach()

@@ -10,6 +10,7 @@ from modules.witmotion import compass_heading
 
 
 TTL = 120
+LIDAR_AHEAD_OF_ANTENNA_M = 0.43
 
 
 def world(origin, heading, x, y):
@@ -135,7 +136,9 @@ class LaneMemory:
             coords = gps["lat"], gps["lon"]
             if self.origin is None:
                 self.origin = coords
-            pos = latlon_to_local_xy(*coords, *self.origin)
+            antenna = latlon_to_local_xy(*coords, *self.origin)
+            # Use the sensor centre for both storing and reprojecting scans.
+            pos = world(antenna, heading, 0, LIDAR_AHEAD_OF_ANTENNA_M)
             if self.last is None or now-self.last >= .14:
                 if self.last is not None and now-self.last > 3:
                     self.reset_track()
