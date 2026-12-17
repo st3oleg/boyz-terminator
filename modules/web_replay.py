@@ -221,6 +221,8 @@ class ReplaySession:
         self.task = None
         self.checks = {}
         self.replay_input = None
+        self.record_media = False
+        self.capture_running = False
         self.resume_progress = None
         self.resume_reference = None
         self.interruptions = 0
@@ -344,7 +346,7 @@ class ReplaySession:
 
 
 class WebReplay:
-    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None, log_dir=None, use_compass=False):
+    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None, log_dir=None, use_compass=False, recorder=None):
         self.snapshot = snapshot
         self.use_compass = use_compass
         self.motion_state = motion_state
@@ -361,6 +363,17 @@ class WebReplay:
         self.stop_generation = 0
         self.resume_cache = {}
         self.hub_selections = {}
+        self.recorder = recorder
+
+    def set_capture(self, session, enabled):
+        if type(enabled) is not bool or session.record_media == enabled:
+            return
+        session.record_media = enabled
+        if session.capture_running and self.owner is session:
+            if enabled:
+                self.recorder.start(session)
+            else:
+                self.recorder.stop(session)
 
     def store_hub_selection(self, mission, geofence):
         now = time.monotonic()
@@ -1041,6 +1054,9 @@ class WebReplay:
                             raise RouteStop(PRESENCE_EXPIRED)
                         if tick >= mission_deadline:
                             raise RouteStop("Tempo massimo della prova raggiunto")
+                        session.capture_running = record_trace and self.recorder is not None
+                        if session.capture_running and session.record_media:
+                            self.recorder.start(session)
                         last_step = tick - PERIOD_S
                         deadline = math.inf if follower.repeat_loop else tick + follower.run_seconds
                         deadline = min(deadline, mission_deadline)
@@ -1077,6 +1093,8 @@ class WebReplay:
                         trace_buffer.append(trace_sample(follower, snapshot, command, plan, trace_count,
                                                          use_compass=self.use_compass))
                         trace_count += 1
+                        if session.capture_running and session.record_media:
+                            self.recorder.sample(session, trace_buffer[-1])
                         trace_last_snapshot = snapshot
                         if trace_task is None:
                             trace_task = asyncio.create_task(self.publish_trace(session, trace_buffer))
@@ -1152,6 +1170,9 @@ class WebReplay:
             self.neutral()
             # Video and presence cleanup can finish after the motors are neutral.
             self.owner = None
+            if session.capture_running:
+                session.capture_running = False
+                self.recorder.stop(session)
             await asyncio.gather(*tasks, return_exceptions=True)
         if session.guidance_input is not None:
             with suppress(ValueError, KeyError, TypeError):
@@ -1328,7 +1349,7 @@ class WebReplay:
                     parameters = await asyncio.to_thread(parameter_capability, self.profile_path)
             await session.status("capabilities", "", manual=self.manual_drive is not None,
                                  nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key,
-                                 replay_parameters=parameters, trace_recording=True,
+                                 replay_parameters=parameters, trace_recording=True, media_recording=self.recorder is not None,
                                  presence_recovery_s=WEB_REPLAY_RECOVERY_S, ws_ping=True)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
@@ -1382,6 +1403,8 @@ class WebReplay:
                             raise RouteStop(PRESENCE_EXPIRED)
                         session.checks = {}
                         session.reconnect_task = asyncio.create_task(self.prepare_reconnect(session, data, until))
+                    elif action == "capture_set" and self.recorder is not None:
+                        self.set_capture(session, data.get("enabled"))
                     elif action == "hold":
                         if self.owner is session or recovering:
                             session.accept_hold(data.get("challenge"), time.monotonic(),

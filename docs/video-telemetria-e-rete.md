@@ -89,12 +89,29 @@ La prova successiva usa GStreamer con RTP/MJPEG come riferimento locale e MediaM
 
 Dopo una perdita di connessione, USB 1 ha continuato a fornire snapshot a 640×480 e il WebSocket di controllo ha risposto. MediaMTX accettava la connessione locale sulla porta `8889` senza fornire una risposta HTTP. Il tentativo di riavvio ha trovato la porta RTSP `8554` occupata. La guida descrive come identificare il processo, riavviare una sola istanza e verificare il ritorno dei fotogrammi. [Recupero del video WebRTC](prova-video-webrtc.md#recuperare-il-video-dopo-una-perdita-di-connessione)
 
-### Prossimo passo per Autopilota
+### Video dal vivo e registrazioni al 16 dicembre 2026
 
-Dopo aver verificato il recupero e la riconnessione in **Prova video WebRTC**, portare in **Autopilota** il player H.264/WebRTC della sola Emeet 1, con avvio automatico a 640×480 e riconnessione. Riutilizzare lo stesso MediaMTX e il percorso `usb1`. Per il primo confronto, aprire un solo flusso principale della Emeet 1 per volta e misurare latenza, FPS effettivi e traffico a parità di scena e preset. Conservare il percorso MJPEG come opzione di ripristino e lasciare ai collegamenti esistenti la gestione dei comandi e della telemetria. Il passaggio è pianificato per una prova successiva.
+Il codice locale distingue tre percorsi. Verificare sul Rover le versioni installate e gli FPS effettivi.
+
+| Pagina | Video richiesto |
+|---|---|
+| Autopilota HP con mappa condivisa | WebRTC/WHEP per la USB principale su HTTPS porta 8443 nei browser compatibili. Il parametro `video=mjpeg` forza MJPEG. La CSI usa MJPEG. |
+| `/automatico.html` sul Rover | MJPEG di recupero. |
+
+Il lettore HP richiede `/usb1/whep` o `/usb2/whep` come previsto dalla [configurazione MediaMTX](../deploy/video-webrtc/mediamtx.yml). Le due USB richiedono 30 fps. Vedi [WebRTC su Autopilota](prova-video-webrtc.md#autopilota-hp).
+
+Per il browser GStreamer converte MJPEG in H.264 e lo pubblica su MediaMTX. In parallelo [Video + LiDAR](../modules/filare_recording.py) legge il flusso MJPEG locale della camera scelta e lo copia con FFmpeg in `video.mkv`. Cambiare lettore lascia invariato il peso dei file. Conservare MKV, JSON missione e `lidar.jsonl`. Il tempo video sul Raspberry è `capture.video.time_origin` più il PTS espresso in secondi. Una copia H.264 può perdere dettagli o modificare l’origine temporale. Verificare i PTS prima di usarla per la fusione.
 
 ## Versioni Git discusse
 
 Il ramo aggiornato è `main`. Nel repository consultato durante la chat, `4109cad` (23 novembre 2026, 10:02 CET) è l'ultimo commit prima dei cinque preset: contiene soltanto Notturno, Bilanciato e Diurno. È una versione di prova storica, precedente anche alle pagine Video + Ping. L'operatore ha poi scelto di tornare al codice aggiornato, non di attribuire il problema di latenza alla versione.
 
 Su una copia Git che contiene quei commit, `git switch main` torna al ramo corrente. Se serve aggiornare il ramo dal remoto: `git fetch origin` seguito da `git pull --ff-only origin main`, dopo aver controllato `git status --short`. Un ramo creato in PowerShell con `git switch -c prima-dei-cinque-preset 4109cad` resta locale finché non viene pubblicato; un `git pull` sul rover non trasferisce automaticamente quel ramo. Non sovrascrivere modifiche locali non salvate quando si cambia ramo.
+
+## Registrazione in Riproduzione
+
+Dalla pagina HP puoi attivare **Registra traccia + LiDAR + USB 1** a Rover collegato. Con guida ferma il pulsante prepara la registrazione per la partenza. In marcia avvia un nuovo file dalla posizione corrente. Verifica che la USB 1 sia la camera desiderata, che il COIN-D6 sia libero e che i tre contatori aumentino. **Termina registrazione** lascia invariata la guida. STOP e la fine della corsa portano prima i motori in neutro, poi richiedono la chiusura della registrazione. Alla ripresa verifica lo stato del pulsante.
+
+Il Raspberry salva in `missions/` un JSON con nome della missione di origine, FIX validi distinti, tempi e prua, e in `missions/media/<id>/` gli allegati disponibili. Il JSON descrive la traiettoria dell'antenna GNSS. Le orme visibili nel filmato e la posizione delle ruote richiedono una verifica geometrica separata. Il registratore usa la stessa base temporale e gli stessi formati di Autopilota. La disponibilità degli allegati si verifica dopo il salvataggio. Sotto 256 MiB liberi oppure dopo 10.000 FIX la registrazione si interrompe. I controlli di spazio sono periodici.
+
+Sincronizza da **Registrazioni** sull'HP e scarica anche MKV e JSONL prima di riavviare un Raspberry con overlay temporaneo. [Analisi su Windows](../Visione/README_Visione.md). La funzione è passiva, senza interventi di arresto per gli ostacoli. Esegui le verifiche di acquisizione in condizioni controllate e senza persone nella traiettoria.

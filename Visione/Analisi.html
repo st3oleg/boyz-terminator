@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Analisi video · Terminator</title>
+<link rel="stylesheet" href="analisi.css">
+<header><div class="wrap brand">
+<svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3"><path d="M3 12V3H12M20 3H29V12M29 20V29H20M12 29H3V20"/><circle cx="16" cy="16" r="5"/></svg>
+<strong>TERMINATOR</strong><span>Visione</span><small>Analisi locale</small>
+</div></header>
+<main class="wrap">
+<div class="intro"><h1>Analisi video</h1><label>Registrazione <select id="sessione"></select></label></div>
+<p id="errore" role="alert" hidden></p>
+<details id="profiles" class="panel tracking">
+<summary>Configurazioni dei filtri <span id="profileCount"></span></summary>
+<div class="saveRow">
+<input type="text" maxlength="60" id="profileName" placeholder="Nome configurazione" aria-label="Nome configurazione">
+<button class="active" id="saveProfile">Salva filtri attuali</button>
+<button id="exportProfiles">Esporta JSON</button>
+<button id="importProfiles">Importa JSON</button>
+<input hidden id="profileFile" type="file" accept=".json,application/json">
+</div>
+<p id="profileMessage" role="status"></p>
+<div class="saveRow">
+<select id="savedProfile" aria-label="Configurazione salvata"></select>
+<button id="loadProfile">Carica</button>
+<button id="deleteProfile">Elimina</button>
+</div>
+<details id="compareProfiles">
+<summary>Confronta due configurazioni</summary>
+<p id="compareNote"></p>
+<div class="compareChoices">
+<label>A <select id="profileA"></select></label>
+<label>B <select id="profileB"></select></label>
+</div>
+<table id="profileTable"><tbody id="profileRows"></tbody></table>
+<p>I campioni con conferma possono includere falsi positivi. Il tempo alla prima conferma parte dall’inizio del video.</p>
+</details>
+</details>
+<div class="grid">
+<div class="workspace">
+<section class="player">
+<div class="screen"><div class="media"><video id="video" muted playsinline preload="auto"></video><canvas id="boxes"></canvas></div></div>
+<div class="controls">
+<div class="line"><output id="time"></output><span id="frame"></span></div>
+<div class="track"><canvas id="events" height="36" width="1600"></canvas>
+<input type="range" min="0" value="0" id="seek" aria-label="Fotogramma"></div>
+<div class="line">
+<div class="group">
+<button id="prev" title="Fotogramma precedente (←)" aria-label="Fotogramma precedente">❮</button>
+<button id="play" title="Riproduci o pausa (spazio)" aria-label="Riproduci">▶</button>
+<button id="next" title="Fotogramma successivo (→)" aria-label="Fotogramma successivo">❯</button>
+</div>
+<select id="speed" aria-label="Velocità di riproduzione"><option value=".25">0,25×</option><option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+<label class="toggle"><input id="show" type="checkbox" checked> Riquadri</label>
+</div></div>
+</section>
+<section class="panel classes">
+<div class="line"><h2>Classi da mostrare</h2><button id="resetClasses">Solo persone</button></div>
+<p id="selection"></p>
+<div id="classes"></div>
+<div id="posePanel">
+
+<label class="toggle"><input type="checkbox" id="poseOn"> YOLO Pose · Ogni 3 fotogrammi</label>
+<p id="poseNote"></p>
+<fieldset id="poseOptions" hidden>
+<label class="toggle"><input type="checkbox" id="poseFull"> Analisi dettagliata · Pose a ogni campione</label>
+<p id="poseCadence"></p>
+<div id="postures" class="options"></div>
+<label class="toggle"><input type="checkbox" id="skeleton" checked> Mostra articolazioni</label>
+<p>Conteggi sui campioni con una nuova stima, prima del filtro per postura. La percentuale nel video riguarda la persona.</p>
+</fieldset>
+</div>
+
+<p>I numeri indicano i fotogrammi sopra soglia prima della conferma, su tutte le immagini originali.</p>
+</section>
+</div>
+<aside>
+<section class="panel">
+<div class="line"><h2>Confidenza minima</h2><output id="percent"></output></div>
+<input type="range" id="threshold" min="30" max="100" step="1" value="50" aria-label="Confidenza minima in percentuale">
+<div class="line limits"><span>30%</span><span>100%</span></div>
+<div class="presets"><button>30%</button><button>40%</button><button>50%</button><button>60%</button><button>80%</button></div>
+<div class="line persistence"><label for="minimum">Fotogrammi consecutivi</label>
+<select id="minimum"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></div>
+<label class="toggle"><input id="pending" type="checkbox" checked> Mostra provvisori</label>
+</section>
+<details class="panel tracking" open>
+<summary>Tracking e memoria</summary>
+<label class="toggle"><input id="tracking" type="checkbox" checked> Segui gli oggetti confermati</label>
+<fieldset id="trackOptions">
+<div class="line"><label for="hold">Mantenimento</label><output id="holdValue" for="hold"></output></div>
+<input type="range" min="0" max="5" step="0.1" value="1" id="hold">
+<div class="line limits"><span>0 s</span><span>5 s</span></div>
+<div id="memoryList"></div>
+<button id="loss">Vai alla prossima perdita</button>
+</fieldset>
+</details>
+<section class="panel">
+<h2>Campioni con conferma</h2>
+<div class="line metric"><div><strong id="total"></strong> <span id="of"></span></div><b id="ratio"></b></div>
+<div class="bar"><div id="fill"></div></div>
+<div class="line legend"><span class="confirmed">Confermati</span><span class="provisional">Solo provvisori <strong id="pendingTotal"></strong></span></div>
+<div class="group jumps"><button id="back">← Precedente</button><button id="forward">Successivo →</button></div>
+</section>
+<section class="panel">
+<div class="line"><h2 id="current">Fotogramma attuale</h2><b id="count"></b></div>
+<div id="sample"></div><div id="list"></div>
+</section>
+</aside>
+</div>
+<details class="panel comparison" id="rates">
+<summary>Simulazione e confronto FPS <span id="rateLabel"></span></summary>
+<div class="line sampling"><label for="fps">FPS simulati</label>
+<select id="fps"><option value="0">Tutti</option><option>1</option><option>2</option><option selected>5</option><option>10</option><option>15</option><option>30</option></select></div>
+
+<p>Seleziona una frequenza per provarla nel video. Ogni cella indica i campioni con conferma sul totale analizzato. Seguono la percentuale e il tempo dalla partenza alla prima conferma. Il trattino indica che non ci sono conferme.</p>
+<div class="tablewrap"><table><thead id="head"></thead><tbody id="comparison"></tbody></table></div>
+<p>La simulazione usa i tempi del CSV. A parità di orario usa una sola immagine. “Tutti” include ogni fotogramma. Tra due campioni resta visibile l’ultimo risultato, con la sua età.</p>
+</details>
+<footer>Spazio per avviare o mettere in pausa · ← → per avanzare o tornare indietro di un fotogramma</footer>
+</main>
+<script src="risultati/sessioni.js"></script>
+<script src="conferme.js"></script>
+<script src="simulazione.js"></script>
+<script src="classi.js"></script>
+<script src="tracking.js"></script>
+<script src="posture.js"></script>
+<script src="profili.js"></script>
+<script src="analisi.js"></script>
+</html>

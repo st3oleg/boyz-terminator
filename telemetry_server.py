@@ -47,6 +47,7 @@ from modules.motor import MotorDriver
 from modules.motor_ramp import TeleopMotorRamp
 from modules.gcs_presence import GCS_PROTOCOL, GCS_PRESENCE_PERIOD_S, GCS_SEND_TIMEOUT_S, GcsPresence
 from modules.mission_archive import mission_body, persist_mission, save_local_mission
+from modules.replay_recorder import ReplayRecorder
 from modules.filare_recording import ARTIFACTS, CAMERA_STREAMS, FilareRecording, artifact_path
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
@@ -468,11 +469,16 @@ def apply_replay_manual_speeds(sx, dx):
     apply_replay_speeds(max(-50, min(50, left)), max(-50, min(50, right)), source="replay_manual")
 
 
+replay_recorder = ReplayRecorder(
+    MISSIONS_DIR, lambda: not (usb1_configuring or is_recording or record_save_in_progress
+                               or filare_capture is not None or has_unsaved_record)
+)
 web_replay = WebReplay(
     lambda: (gps.get_data(), imu.get_data(), rtcm_client.snapshot(), time.time()),
     lambda: (driver_pwr_sx, driver_pwr_dx, motors is not None and not is_dry_run
              and not is_recording and not teleop_ramp.pending),
     apply_replay_speeds, stop_all_motors,
+    recorder=replay_recorder,
     use_compass=True,
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
@@ -1305,7 +1311,7 @@ async def ws_handler(request, *, video_drive_protocol=None):
                             }))
 
                     elif msg_type == "start_record":
-                        if record_save_in_progress or web_replay.owns_motors or is_recording or has_unsaved_record:
+                        if record_save_in_progress or web_replay.owns_motors or is_recording or has_unsaved_record or replay_recorder.busy:
                             await ws.send_json({
                                 "type": "record_start_error",
                                 "message": "Salva la registrazione in corso o termina la riproduzione prima di avviarne un’altra.",
@@ -1734,6 +1740,7 @@ async def on_shutdown(app):
         stop_all_motors()
     for session in list(web_replay.sessions):
         await session.socket.close()
+    await replay_recorder.shutdown()
     if filare_capture is not None and not record_save_in_progress:
         try:
             await save_current_recording()
