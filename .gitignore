@@ -3,3 +3,4 @@ __pycache__/
 *.calibration.csv
 motor_calibration.json
 hub-outbox.sqlite3*
+/missions/scostamenti/

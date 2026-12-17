@@ -35,9 +35,31 @@ Il telemetro associa a ogni risposta l'ultimo FIX di guida entro 300 ms e nel li
 
 Il CSV aggiunge `rtk_dx_m`, `lidar_meno_rtk_m`, `eta_fix_ms`, `progressiva_m` e `confronto`. I campi mancanti restano vuoti. Per una prima verifica scegli un tratto rettilineo e controlla il supporto LiDAR e la continuità del FIX. Le verifiche locali usano dati simulati. Resta da controllare il confronto sul Rover.
 
+### Fase 7.3.7 · CSV automatico sul Rover
+
+Ogni avvio effettivo di Riproduzione web, inclusa una ripresa, avvia una nuova raccolta sul Rover. La sola validazione non crea file. Mantieni attiva la supervisione di Riproduzione. Puoi chiudere il telemetro e lasciare disattivata la registrazione video. Lo STOP termina la raccolta dopo la messa in neutro.
+
+La cartella predefinita è `~/Documents/missions/scostamenti/` oppure `scostamenti/` sotto `ROVER_MISSIONS_DIR`. Il nome `Riproduzione_AAAA-MM-GG_HH-MM-SS_id.csv` usa l'ora di avvio in Italia e un identificativo distinto per corsa. Il servizio scrive il percorso nel journal con il prefisso `[SCARTI]`. Il CSV resta sul Rover, separato dagli allegati video e dalle missioni. Scaricalo prima di riavviare se il filesystem è in overlay volatile.
+
+Il servizio riusa il lettore COIN-D6 e campiona a frequenza obiettivo di 5 Hz con qualità minima 0. I filtri del browser non influiscono. La prima scansione può essere incompleta. La stima e la scrittura avvengono in un thread di lavoro. I campioni mancanti non vengono ricostruiti. Il file viene chiuso dopo ogni riga. In caso di errore di scrittura o spazio libero inferiore a 256 MiB il servizio interrompe il CSV e segnala il problema nel journal. Non cancella i file precedenti.
+
+Il CSV usa UTF-8, virgola come separatore e punto decimale. `campione_utc` indica l'ora di campionamento sul Rover. `scarto_dx_m` indica lo scarto LiDAR, `rtk_dx_m` quello dell'antenna e `lidar_meno_rtk_m` la differenza. `eta_lidar_ms` indica l'età dell'ultimo pacchetto, `eta_fix_ms` quella del FIX valido. `traccia` identifica la missione. Controlla `supporto` e `confronto` prima di interpretare i valori. Un campo vuoto indica una misura indisponibile. Il pulsante Salva CSV continua a esportare solo la raccolta del browser.
+
+Per verificare l'ultima corsa sul Raspberry esegui
+
+```bash
+cd ~/Documents/missions/scostamenti &&
+ultimo=$(ls -t Riproduzione_*.csv | head -n 1) &&
+head -n 4 "$ultimo"
+```
+
+In caso di errore consulta `journalctl -u terminator-rover.service -b --no-pager | grep -F '[SCARTI]'`.
+
 ### Verifiche locali
 
 Esegui `node tests/test_telemetro_lane.cjs` per i casi sintetici. Passa uno o più percorsi JSONL per simulare il campionamento a 5 Hz con finestre di 150 ms. Il test scrive un CSV per cartella in `Visione/risultati`. Sui segmenti A–D del 17 dicembre 2026 la stima era disponibile in 1.769 finestre su 2.478. La precisione assoluta richiede ancora una prova sul campo.
+
+La versione Python ha riprodotto gli stessi scarti alla precisione del CSV e le stesse finestre senza misura sui quattro segmenti, usando gli stessi raggi in ingresso. Esegui `python3 -B -m unittest discover -s tests -p 'test_replay_offset*.py'` per verificare la registrazione simulata. Frequenza e carico sul Raspberry restano da misurare.
 
 ## Dati e limiti
 

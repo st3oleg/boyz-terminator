@@ -18,6 +18,7 @@ from modules.follow_route import (
 from modules.geofence_store import load_geofence, normalize_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.replay_log import ReplayLog
+from modules.replay_offsets import OffsetLog
 from modules.route_replay import MAX_FIX_AGE_S, WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
 from modules.witmotion import MAX_AGE_S as COMPASS_MAX_AGE_S, compass_heading
 
@@ -375,7 +376,8 @@ class ReplaySession:
 
 
 class WebReplay:
-    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None, log_dir=None, use_compass=False, recorder=None):
+    def __init__(self, snapshot, motion_state, drive, neutral, *, profile_path, fence_path, manual_drive=None,
+                 log_dir=None, use_compass=False, recorder=None, offsets_dir=None):
         self.snapshot = snapshot
         self.use_compass = use_compass
         self.motion_state = motion_state
@@ -393,6 +395,7 @@ class WebReplay:
         self.resume_cache = {}
         self.hub_selections = {}
         self.recorder = recorder
+        self.offsets_dir = offsets_dir
 
     def set_capture(self, session, enabled):
         if type(enabled) is not bool or session.record_media == enabled:
@@ -953,6 +956,7 @@ class WebReplay:
         view_task = None
         presence_task = None
         run_log = None
+        offsets = None
         trace_buffer = deque(maxlen=TRACE_BUFFER_SIZE) if record_trace else None
         trace_task = None
         trace_count = 0
@@ -1085,6 +1089,8 @@ class WebReplay:
                             raise RouteStop(PRESENCE_EXPIRED)
                         if tick >= mission_deadline:
                             raise RouteStop("Tempo massimo della prova raggiunto")
+                        if self.offsets_dir is not None:
+                            offsets = OffsetLog(self.offsets_dir, session, replay_offset, time.time())
                         session.capture_running = record_trace and self.recorder is not None
                         if session.capture_running and session.record_media:
                             self.recorder.start(session)
@@ -1204,10 +1210,14 @@ class WebReplay:
             self.neutral()
             # Video and presence cleanup can finish after the motors are neutral.
             self.owner = None
+            if offsets is not None:
+                offsets.end.set()
             if session.capture_running:
                 session.capture_running = False
                 self.recorder.stop(session)
             await asyncio.gather(*tasks, return_exceptions=True)
+            if offsets is not None:
+                await asyncio.wait({offsets.task}, timeout=1)
         if session.guidance_input is not None:
             with suppress(ValueError, KeyError, TypeError):
                 session.guidance_frame = guidance_view_frame(*session.guidance_input)

@@ -480,6 +480,7 @@ web_replay = WebReplay(
              and not is_recording and not teleop_ramp.pending),
     apply_replay_speeds, stop_all_motors,
     recorder=replay_recorder,
+    offsets_dir=Path(MISSIONS_DIR) / "scostamenti",
     use_compass=True,
     profile_path=os.path.join(BASE_DIR, "profilo_guida.json"),
     fence_path=os.path.join(GEOFENCING_DIR, GEOFENCE),
