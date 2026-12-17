@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from modules.filare_recording import FilareRecording
-from modules.replay_recorder import ReplayRecorder
+from modules.replay_recorder import ReplayRecorder, recording_names
 from modules.web_replay import ReplaySession, WebReplay
 from test_web_replay import FakeFollower, FakeSocket, ROOT
 
@@ -74,7 +74,11 @@ class ReplayRecorderTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.rec.busy)
             release.set()
             await self.rec.shutdown()
-        mission = json.loads(next(self.root.glob("*.json")).read_bytes())
+        path = next(self.root.glob("*.json"))
+        mission = json.loads(path.read_bytes())
+        meta = mission["capture"]
+        self.assertEqual((mission["mission"], path.name), recording_names(meta["started_at"], meta["id"]))
+        self.assertEqual(mission["timestamp"], meta["started_at"])
         self.assertEqual(mission["source_mission"], "Giro 2")
         self.assertEqual(mission["points_count"], 1)
         self.assertEqual(mission["points"][0]["fix_timestamp"], self.fix)
@@ -92,6 +96,20 @@ class ReplayRecorderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.replay.owner, self.session)
         self.assertIsNone(self.session.stop_reason)
         self.assertNotIn((0,0), self.commands)
+
+    def test_recording_names(self):
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo("Europe/Rome")
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA zone data missing")
+        for month, hour in ((1, "11"), (7, "12")):
+            timestamp = datetime(2026, month, 5, 10, 4, 9, tzinfo=timezone.utc).timestamp()
+            title, filename = recording_names(timestamp, "a"*32)
+            self.assertEqual(title, f"Riproduzione 2026-{month:02}-05 {hour}:04:09")
+            self.assertEqual(filename, f"Riproduzione_2026-{month:02}-05_{hour}-04-09_{'a'*32}.json")
+            self.assertNotEqual(filename, recording_names(timestamp, "b"*32)[1])
 
     async def test_low_space_and_busy(self):
         with patch.object(self.rec, "free_space", return_value=False):

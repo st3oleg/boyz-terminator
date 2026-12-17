@@ -1,12 +1,25 @@
 """Registrazione passiva per una corsa, senza accesso ai comandi di guida."""
 import asyncio
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import shutil
 from uuid import uuid4
 
 from modules.filare_recording import FilareRecording
 from modules.mission_archive import mission_body, save_local_mission
+
+
+def recording_names(started_at, capture_id):
+    try:
+        zone = ZoneInfo("Europe/Rome")
+    except ZoneInfoNotFoundError:
+        # Keep saving with the system clock on hosts without IANA zone data.
+        zone = None
+    start = datetime.fromtimestamp(started_at, zone)
+    return (f"Riproduzione {start:%Y-%m-%d %H:%M:%S}",
+            f"Riproduzione_{start:%Y-%m-%d_%H-%M-%S}_{capture_id}.json")
 
 
 class ReplayRecorder:
@@ -91,8 +104,8 @@ class ReplayRecorder:
                 self.end.set()
                 metadata = await capture.finish()
             timestamp = metadata["started_at"]
-            name = f"Riproduzione_{int(timestamp)}_{metadata['id']}.json"
-            mission = dict(schema_version=3, mission="Riproduzione", source_mission=self.source,
+            title, name = recording_names(timestamp, metadata["id"])
+            mission = dict(schema_version=3, mission=title, source_mission=self.source,
                            timestamp=timestamp, points_count=len(self.points), points=self.points,
                            sampling="one sample per distinct valid replay FIX", capture=metadata,
                            capture_warning=self.reason)
@@ -106,7 +119,7 @@ class ReplayRecorder:
                     warnings.append(stream["error"] or f"{key} assente")
             result = "Parziale" if warnings else "Salvata"
             await self.notify(session, "warning" if warnings else "saved",
-                              " · ".join([f"{result} sul Rover: Riproduzione_{int(timestamp)}", *warnings]))
+                              " · ".join([f"{result} sul Rover: {title}", *warnings]))
         except Exception as exc:
             print(f"[REPLAY REC] {type(exc).__name__}: {exc}", flush=True)
             await self.notify(session, "error", "Registrazione non completata. Verifica i file sul Rover.")
