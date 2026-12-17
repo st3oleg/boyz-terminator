@@ -1,0 +1,17 @@
+[Unit]
+Description=Telemetro LiDAR su Tailscale Serve (solo tailnet)
+Wants=tailscaled.service terminator-rover.socket
+After=tailscaled.service terminator-rover.socket
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tailscale serve --bg --https=443 --set-path=/telemetro.html http://127.0.0.1:8080/telemetro.html
+ExecStart=/usr/bin/tailscale serve --bg --https=443 --set-path=/api/lidar/live http://127.0.0.1:8080/api/lidar/live
+TimeoutStartSec=45
+Restart=on-failure
+RestartSec=30
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

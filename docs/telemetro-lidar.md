@@ -20,3 +20,32 @@ L'operatore indica 4,80 m tra pali di ferro consecutivi, con tre piante intermed
 Un lettore condiviso apre `ROVER_LIDAR_PORT` (predefinita `/dev/ttyUSB0`) a 230400 baud quando serve. La registrazione riceve tutti i campioni senza filtro grafico e conserva il formato JSONL. Senza registrazione il lettore rilascia la porta circa due secondi dopo l'ultima richiesta. Più schede usano lo stesso lettore. Nessuna funzione di identificazione, fusione con la camera o arresto è attiva nel telemetro.
 
 Verifica senza hardware con `python -m unittest discover -s tests -p test_lidar_live.py`.
+
+## Avvio automatico sul Raspberry
+
+Con il Rover fermo, il socket del Rover già installato e Tailscale autenticato, dalla cartella del repository esegui una volta sul filesystem persistente:
+
+```bash
+bash deploy/systemd/install-telemetro.sh
+```
+
+L'installazione abilita Tailscale, il socket del Rover e `terminator-telemetro.service`. Ripeti l'installazione se cambia il file dell'unità. La configurazione è riservata alla tailnet. L'unità gestisce soltanto i due percorsi HTTPS sulla porta 443 elencati sopra. Prima di installarla verifica che siano disponibili o già assegnati al telemetro. La configurazione degli altri percorsi, inclusi WebRTC su 8443, video e controllo, rimane invariata.
+
+[Serve in background](https://tailscale.com/docs/reference/tailscale-cli/serve#effects-of-rebooting-and-restarting) conserva i percorsi ai riavvii. Il servizio systemd li riapplica al boot e riprova dopo 30 secondi in caso di errore. Lo stato atteso è `active (exited)`. Il socket avvia il server su richiesta. Il browser apre il flusso di misure quando visualizzi il telemetro. L'installazione non avvia una registrazione né una missione.
+
+Per diagnosticare un errore:
+
+```bash
+systemctl status terminator-telemetro.service --no-pager
+sudo journalctl -u terminator-telemetro.service -b -n 20 --no-pager
+sudo tailscale serve status
+curl -fsSI http://127.0.0.1:8080/telemetro.html
+```
+
+Per rimuovere soltanto l'automazione e i due percorsi:
+
+```bash
+sudo systemctl disable --now terminator-telemetro.service
+sudo tailscale serve --https=443 --set-path=/telemetro.html off
+sudo tailscale serve --https=443 --set-path=/api/lidar/live off
+```
