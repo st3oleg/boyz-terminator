@@ -61,6 +61,7 @@ Fonti [controllore di guida](../modules/follow_route.py), [sensori e geofence](.
 | Guadagno sterzo e scostamenti | Da **0 a 100** per il guadagno, scostamento regolabile da **0,25 m** al tetto di bordo | Controllo di guida in traccia e raccordo. Il set può ridurre i limiti di bordo. |
 | Crociera, velocità massima e scala | Profilo di guida, scala da **0,5 a 1** | I limiti inviati dalla pagina vengono convalidati a bordo. |
 | PWM minimo e massimo, rampa e margine | Profilo di guida, rampa regolabile a partire da **5 punti PWM/s** | Il set rispetta le curve motore e i limiti di bordo. Il margine può essere aumentato. |
+| Trazione sui rettilinei | Profilo attuale 40–50%, passo 1, valore iniziale 40% | Solo Riproduzione supervisionata. Il 40% lascia il comportamento ordinario. Un valore maggiore richiede più trazione nei tratti allineati con i prossimi 2 m rettilinei, entro 12° di variazione. Sono esclusi raccordi, rotazioni, rallentamenti e ultimi 2 m delle tracce aperte. Restano i limiti di velocità, PWM e rampa. |
 | Età FIX, RTCM e IMU | Predefiniti **1,5 s**, **4 s**, **0,5 s** | Dall'ultimo dato del relativo sensore. Impostabili a bordo e nella missione da **0,1 s** al tetto predefinito. Il timeout di stato nel lettore GPS è **3 s**. |
 
 Dettagli su validazione, movimento, limiti geometrici e profilo nella [guida Riproduzione](riproduzione-traccia.md).

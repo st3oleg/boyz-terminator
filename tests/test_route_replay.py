@@ -749,6 +749,52 @@ class ActuationTests(unittest.TestCase):
         command, _ = follower.step(gps, imu, rtcm, 100, 0, 0.2)
         self.assertEqual(command, (50, 50))
 
+    def test_straight_window_rejects_s_bend_and_turn_at_loop_seam(self):
+        bend = OrderedRoute([(0, 0), (.4, .3), (.8, 0), (1.2, -.3), (1.6, 0)])
+        self.assertFalse(bend.is_straight_ahead(2, 12))
+        loop = OrderedRoute([(0, 0), (4, 0), (4, 4), (0, 4), (0, 0)], cyclic=True)
+        loop.progress = 15
+        self.assertFalse(loop.is_straight_ahead(2, 12))
+        self.assertEqual(loop.progress, 15)
+
+    def test_supervised_straight_pwm_with_recorded_fixes_or_waypoints(self):
+        profile_path = Path(__file__).resolve().parents[1] / "profilo_guida.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        east_scale = EARTH_RADIUS_M * math.pi / 180 * math.cos(math.radians(ORIGIN_LAT))
+        gps = {"lat": ORIGIN_LAT, "lon": ORIGIN_LON, "rtk_status": "FIX", "last_update": 100}
+        imu = {"yaw": 0, "last_update": 100}
+        rtcm = {"connected": True, "age_seconds": 0.1}
+        for planned, bend, limit, target, expected in (
+            (True, False, 0.50, 50, 50),
+            (False, False, 0.50, 50, 50),
+            (True, True, 0.50, 50, 45),
+            (True, False, 0.36, 50, 45),
+            (True, False, 0.50, 46, 46),
+            (True, False, 0.50, 40, 40),
+        ):
+            with self.subTest(planned=planned, bend=bend, limit=limit):
+                points = []
+                for index in range(5):
+                    point = {"lat": ORIGIN_LAT + (0.6 if bend and index >= 2 else 0)
+                             * 180 / (math.pi * EARTH_RADIUS_M),
+                             "lon": ORIGIN_LON + index / east_scale}
+                    if planned:
+                        point["kind"] = "waypoint"
+                    else:
+                        point.update(rtk_status="FIX", timestamp=3 * index)
+                    points.append(point)
+                route = RouteReplay({"path_kind": "edited", "points": points}, fence())
+                follower = RoverFollower(route, profile, adaptive=True, supervised=True,
+                                          parameters={"max_speed_mps": limit, "straight_pwm_pct": target})
+                follower.align(gps, imu, rtcm, 100)
+                self.assertEqual(follower.step(gps, imu, rtcm, 100, 0, 0.2)[0], (40, 40))
+                with patch.object(follower.motors, "commands", wraps=follower.motors.commands) as commands:
+                    for tick in (0.2, 0.4, 0.6):
+                        command, _ = follower.step(gps, imu, rtcm, 100, tick, 0.2)
+                self.assertEqual(commands.call_args.kwargs["traction_pct"], 0 if bend or target == 40 else target)
+                self.assertLessEqual(max(command), expected)
+                self.assertGreaterEqual(max(command), expected - 1)
+
     def test_speed_in_a_bend_comes_from_recorded_fixes_without_lookahead_penalty(self):
         meters_per_degree = EARTH_RADIUS_M * math.pi / 180
         scale_lon = meters_per_degree * math.cos(math.radians(ORIGIN_LAT))

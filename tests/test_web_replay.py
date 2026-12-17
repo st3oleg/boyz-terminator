@@ -325,7 +325,7 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
                                                     self.session.replay_input["geofence"])
         parameters = {"lookahead_m": 1.5, "lookahead_45_m": 1.0, "max_speed_mps": 0.35, "steering_gain": 1.6,
                       "track_error_m": 0.6, "pivot_seconds": 10, "pwm_min_pct": 42,
-                      "pwm_max_pct": 52, "accel_pct_per_s": 10, "clearance_m": 1.1,
+                      "pwm_max_pct": 52, "straight_pwm_pct": 47, "accel_pct_per_s": 10, "clearance_m": 1.1,
                       "fix_max_age_s": 0.5, "rtcm_max_age_s": 1.0, "compass_max_age_s": 0.25}
         data = {"hub_selection": selection, "parameters": parameters}
         with self.assertRaisesRegex(RouteStop, "posa confermata a motori fermi"):
@@ -359,7 +359,16 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 replay_parameters(profile, {key: outside})
         capability = parameter_capability(self.replay.profile_path)
-        self.assertEqual(set(capability["additional_fields"]), set(limits))
+        self.assertEqual(set(capability["additional_fields"]), set(limits) | {"straight_pwm_pct"})
+        self.assertEqual(capability["additional_fields"]["straight_pwm_pct"],
+                         {"min": 40, "default": 40, "max": 50})
+        for invalid in (39, 45.5, 51, True):
+            with self.assertRaises(ValueError):
+                replay_parameters(profile, {"straight_pwm_pct": invalid}, supervised=True)
+        with self.assertRaises(ValueError):
+            replay_parameters(profile, {"straight_pwm_pct": 47, "pwm_max_pct": 45}, supervised=True)
+        with self.assertRaises(ValueError):
+            replay_parameters(profile, {"straight_pwm_pct": 47})
         self.assertTrue(set(capability["fields"]).isdisjoint(limits))
         self.assertEqual(capability["fields"]["lookahead_m"], {"default": 1.0, "min": 0.5, "max": 3.0})
         for value in (0.49, 3.01):

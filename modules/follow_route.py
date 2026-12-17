@@ -43,6 +43,9 @@ SUPERVISED_LOOKAHEAD_M = 1.0
 ANGLED_LOOKAHEAD_FIELDS = ("lookahead_45_m", "lookahead_70_m")
 READY_TIMEOUT_S = 120.0
 STRAIGHT_ALIGNMENT_DEG = 45
+STRAIGHT_TRACTION_MAX_PCT = 50
+STRAIGHT_CHECK_M = 2.0
+STRAIGHT_MAX_TURN_DEG = 12.0
 PIVOT_MAX_DRIFT_M = 0.75
 STRAIGHT_ENTRY_RADIUS_M = 3.0
 ENTRY_RADII_M = (0.1, 0.2, 0.5, STRAIGHT_ENTRY_RADIUS_M)
@@ -100,6 +103,8 @@ def replay_parameter_spec(profile, *, extended=True, supervised=False):
         fields["lookahead_m"] = (SUPERVISED_LOOKAHEAD_M, WEB_MIN_LOOKAHEAD_M, WEB_LOOKAHEAD_M)
         fields.update(dict.fromkeys(ANGLED_LOOKAHEAD_FIELDS, (SUPERVISED_LOOKAHEAD_M,) * 3))
     if extended:
+        if supervised and pwm_min < min(pwm_max, STRAIGHT_TRACTION_MAX_PCT):
+            fields["straight_pwm_pct"] = (pwm_min, pwm_min, min(pwm_max, STRAIGHT_TRACTION_MAX_PCT))
         fields.update({
             "pwm_min_pct": (pwm_min, pwm_min, pwm_max),
             "pwm_max_pct": (pwm_max, min(pwm_max, max(1, pwm_min)), pwm_max),
@@ -133,6 +138,10 @@ def replay_parameters(profile, overrides, *, supervised=False):
         raise ValueError("La crociera deve essere inferiore alla velocità massima del set")
     if values["pwm_min_pct"] > values["pwm_max_pct"]:
         raise ValueError("Il PWM minimo di trazione deve essere al massimo pari al PWM massimo")
+    if "straight_pwm_pct" in values:
+        straight = values["straight_pwm_pct"]
+        if not float(straight).is_integer() or straight > values["pwm_max_pct"]:
+            raise ValueError("Il PWM rettilinei deve essere intero ed entro il massimo del set")
     for key in ("pwm_min_pct", "pwm_max_pct"):
         if values[key] != spec[key]["default"] and not float(values[key]).is_integer():
             raise ValueError(f"Il parametro {key} richiede una percentuale intera")
@@ -1212,6 +1221,13 @@ class RoverFollower:
             recorded_pwm = 0 if self.approaching else (self.route.recorded_pwm_near(self.ordered) or 0)
             if recorded_speed is None and remaining > 1.5 and abs(bearing_error) <= 20:
                 traction_pct = recorded_pwm
+            straight_pwm = self.parameters.get("straight_pwm_pct", 0)
+            if (self.supervised and straight_pwm > self.motors.min_pct
+                    and not self.approaching and abs(bearing_error) <= STRAIGHT_MAX_TURN_DEG
+                    and not alerts and not traction_boost
+                    and (self.repeat_loop or remaining > STRAIGHT_CHECK_M)
+                    and self.ordered.is_straight_ahead(STRAIGHT_CHECK_M, STRAIGHT_MAX_TURN_DEG)):
+                traction_pct = max(traction_pct, straight_pwm)
             if stalled_for >= 1.5:
                 traction_pct = max(traction_pct, recorded_pwm, 40)
             if stalled_for >= TRACTION_BOOST_AFTER_S:

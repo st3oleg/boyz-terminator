@@ -146,6 +146,22 @@ class OrderedRoute:
     def point_ahead(self, distance):
         return self.point_at(self.progress + distance)
 
+    def is_straight_ahead(self, distance, max_turn_deg):
+        # Check intermediate headings too, including S-bends and the seam of a loop.
+        steps = 8
+        start = self.point_ahead(0)
+        headings = []
+        for i in range(1, steps + 1):
+            end = self.point_ahead(distance*i/steps)
+            if math.dist(start, end) < .99*distance/steps:
+                return False
+            yaw = math.degrees(math.atan2(end[1]-start[1], end[0]-start[0]))
+            if any(abs((yaw-old+180) % 360-180) > max_turn_deg for old in headings):
+                return False
+            headings.append(yaw)
+            start = end
+        return True
+
     def point_at(self, distance):
         distance = max(0.0, min(self.length, self.distance_in_lap(distance)))
         index = max(0, bisect_left(self.distances, distance) - 1)
