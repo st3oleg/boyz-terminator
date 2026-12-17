@@ -13,6 +13,7 @@ class ReplayLog:
         self.path = directory / f"replay_{created}_{uuid4().hex[:8]}.jsonl"
         self.queue = asyncio.Queue(maxsize=256)
         self.dropped = 0
+        self.failed = False
         self.sample("start", **start)
         self.task = asyncio.create_task(self._write())
 
@@ -46,4 +47,5 @@ class ReplayLog:
                 if rows[-1]["event"] == "stop":
                     return
         except (OSError, ValueError, TypeError) as exc:
+            self.failed = True
             print(f"[REPLAY] Scrittura log corsa non riuscita: {exc}", flush=True)

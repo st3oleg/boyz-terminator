@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -77,7 +78,7 @@ def rotation_sample(plan):
     return {}
 
 
-def replay_offset(session, now):
+def replay_offset(session, now, *, recording=False):
     """Read the last guidance input without advancing the ordered route."""
     if session is None or session.stop_reason or session.socket.closed:
         return {"error": "Riproduzione inattiva"}
@@ -89,8 +90,13 @@ def replay_offset(session, now):
             or plan.get("recovery") or plan.get("pivot_required") or rotation_sample(plan)):
         return {"error": "Confronto sospeso durante la manovra"}
     if (status != "FIX" or type(fix) not in (int, float)
-            or not fix <= sampled <= now or not 0 <= now-fix <= min(.30, limit)):
+            or not fix <= sampled <= now or not 0 <= now-fix <= limit):
         return {"error": "Attesa FIX RTK recente"}
+    if now-fix > .30:
+        result = {"error": "Attesa FIX RTK recente"}
+        if recording and now-sampled <= .30 and now-fix <= 1.25:
+            result["wait_for_fix"] = fix
+        return result
     distance = plan.get("cross_track_error_m")
     if type(distance) not in (int, float) or not math.isfinite(distance):
         return {"error": "Scarto RTK assente"}
@@ -101,8 +107,11 @@ def replay_offset(session, now):
     angle = (math.degrees(tangent)-heading+180) % 360 - 180
     if not abs(abs(offset)-distance) <= .03 or not abs(angle) <= 35:
         return {"error": "Proiezione RTK incerta"}
-    return {"offset_m": round(offset, 4), "angle_deg": round(angle, 2),
-            "fix_age_ms": round((now-fix)*1000), "progress_m": round(progress, 2)}
+    result = {"offset_m": round(offset, 4), "angle_deg": round(angle, 2),
+              "fix_age_ms": round((now-fix)*1000), "progress_m": round(progress, 2)}
+    if recording:
+        result.update(fix=fix, bearing=(90-math.degrees(tangent)) % 360)
+    return result
 
 
 def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass, offsets=None):
@@ -268,6 +277,8 @@ class ReplaySession:
         self.checks = {}
         self.replay_input = None
         self.record_media = False
+        self.record_full = False
+        self.capture_offsets = None
         self.capture_running = False
         self.resume_progress = None
         self.resume_reference = None
@@ -415,10 +426,18 @@ class WebReplay:
         self.offsets_dir = offsets_dir
         self.sensor_readers = sensor_readers
 
-    def set_capture(self, session, enabled):
-        if type(enabled) is not bool or session.record_media == enabled:
+    @property
+    def full_recording(self):
+        return self.recorder is not None and self.offsets_dir is not None and bool(self.sensor_readers)
+
+    def set_capture(self, session, enabled, full=False):
+        if type(enabled) is not bool or type(full) is not bool or session.record_media == enabled:
+            return
+        if enabled and full and not self.full_recording:
+            asyncio.create_task(self.recorder.notify(session, "error", "Registrazione sensori non disponibile"))
             return
         session.record_media = enabled
+        session.record_full = enabled and full
         if session.capture_running and self.owner is session:
             if enabled:
                 self.recorder.start(session)
@@ -1108,8 +1127,9 @@ class WebReplay:
                         if tick >= mission_deadline:
                             raise RouteStop("Tempo massimo della prova raggiunto")
                         if self.offsets_dir is not None:
-                            offsets = OffsetLog(self.offsets_dir, session, replay_offset, time.time(),
-                                                self.sensor_readers)
+                            offsets = OffsetLog(self.offsets_dir, session, partial(replay_offset, recording=True),
+                                                time.time(), self.sensor_readers)
+                        session.capture_offsets = offsets
                         session.capture_running = record_trace and self.recorder is not None
                         if session.capture_running and session.record_media:
                             self.recorder.start(session)
@@ -1150,7 +1170,7 @@ class WebReplay:
                                                          use_compass=self.use_compass, offsets=offsets))
                         trace_count += 1
                         if session.capture_running and session.record_media:
-                            self.recorder.sample(session, trace_buffer[-1])
+                            self.recorder.sample(session, trace_buffer[-1], snapshot[2])
                         trace_last_snapshot = snapshot
                         if trace_task is None:
                             trace_task = asyncio.create_task(self.publish_trace(session, trace_buffer))
@@ -1234,6 +1254,7 @@ class WebReplay:
             if session.capture_running:
                 session.capture_running = False
                 self.recorder.stop(session)
+            session.capture_offsets = None
             await asyncio.gather(*tasks, return_exceptions=True)
             if offsets is not None:
                 await offsets.finish()
@@ -1325,7 +1346,16 @@ class WebReplay:
     async def publish_trace(self, session, trace_buffer):
         while not session.socket.closed:
             if trace_buffer:
-                batch = list(trace_buffer)
+                # Only delay export of the unfinished tail, never guidance or presence.
+                batch = []
+                for sample in trace_buffer:
+                    observation = sample.get("drive", {}).get("offsets") or {}
+                    if observation.get("sync_pending") and 0 <= time.time()-sample["timestamp"] < 1.6:
+                        break
+                    batch.append(sample)
+                if not batch:
+                    await asyncio.sleep(GUIDANCE_VIEW_PERIOD_S)
+                    continue
                 try:
                     await session.status("trace_samples", "", samples=batch)
                 except ConnectionError:
@@ -1413,6 +1443,7 @@ class WebReplay:
             await session.status("capabilities", "", manual=self.manual_drive is not None,
                                  nearby_join=True, stationary_compass=self.use_compass, resume_key=session.resume_key,
                                  replay_parameters=parameters, trace_recording=True, media_recording=self.recorder is not None,
+                                 full_recording=self.full_recording,
                                  presence_recovery_s=WEB_REPLAY_RECOVERY_S, ws_ping=True)
             async for message in ws:
                 if message.type != web.WSMsgType.TEXT:
@@ -1467,7 +1498,7 @@ class WebReplay:
                         session.checks = {}
                         session.reconnect_task = asyncio.create_task(self.prepare_reconnect(session, data, until))
                     elif action == "capture_set" and self.recorder is not None:
-                        self.set_capture(session, data.get("enabled"))
+                        self.set_capture(session, data.get("enabled"), data.get("full", False))
                     elif action == "hold":
                         if self.owner is session or recovering:
                             session.accept_hold(data.get("challenge"), time.monotonic(),

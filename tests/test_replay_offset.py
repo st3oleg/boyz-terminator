@@ -27,6 +27,17 @@ class ReplayOffsetTest(unittest.TestCase):
         self.route = OrderedRoute([(-5, 4.9), (5, 4.9)])
         self.assertEqual(self.sample(heading=0)["offset_m"], -.1)
 
+    def test_only_recorder_can_wait_and_never_through_invalid_states(self):
+        self.sample()
+        self.assertEqual(replay_offset(self.session, 10.1, recording=True)["bearing"], 0)
+        self.sample(stamp=9.5)
+        self.assertEqual(replay_offset(self.session, 10.1), {"error": "Attesa FIX RTK recente"})
+        self.assertEqual(replay_offset(self.session, 10.1, recording=True)["wait_for_fix"], 9.5)
+        for kwargs in ({"paused": True}, {"phase": "raccordo"}, {"status": "FLOAT"},
+                       {"pivot_required": True}, {"recovery": "rtk"}):
+            self.sample(stamp=9.5, **kwargs)
+            self.assertNotIn("wait_for_fix", replay_offset(self.session, 10.1, recording=True))
+
     def test_no_stale_or_ambiguous_measurements(self):
         self.assertIn("error", replay_offset(None, 10))
         self.assertIn("error", replay_offset(self.session, 10))

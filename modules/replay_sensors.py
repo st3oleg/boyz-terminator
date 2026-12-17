@@ -1,5 +1,6 @@
 """Registrazione dei sensori durante Riproduzione, senza accesso ai comandi."""
 import asyncio
+from collections import deque
 import gzip
 import json
 import math
@@ -8,7 +9,7 @@ import threading
 import time
 
 from modules.replay_recorder import recording_names
-from modules.witmotion import MAX_AGE_S
+from modules.witmotion import MAX_AGE_S, compass_heading
 
 PERIOD = .05
 MIN_FREE = 256 * 1024**2
@@ -66,6 +67,9 @@ class SensorLog:
         self.capture_id = capture_id
         self.mission = mission
         self.gps, self.imu = readers
+        self.headings = deque(maxlen=40)
+        self.imu_updates = self.fix_updates = self.packets = self.lost = 0
+        self.failed = False
         self.feed = feed
         self.cursor = feed.sequence
         self.last = None
@@ -86,6 +90,9 @@ class SensorLog:
         gps = sensor_sample(self.gps, ("last_update", "fix_utc_sod", "rtk_status", "lat", "lon",
                                        "alt", "satellites", "speed_kmh", "speed_update"))
         imu = sensor_sample(self.imu, ("last_update", "source", "roll", "pitch", "yaw", "heading_deg"))
+        heading = compass_heading(imu, time.time()) if type(imu.get("last_update")) in (float, int) else None
+        if heading is not None:
+            self.headings.append((imu["last_update"], heading))
         return frame(time.time(), time.monotonic(), gps, imu, packets, lost, error)
 
     def run(self):
@@ -99,12 +106,14 @@ class SensorLog:
                 print(f"[SENSORI] {path}", flush=True)
                 self.write(file)
         except Exception as exc:
+            self.failed = True
             print(f"[SENSORI] Registrazione interrotta ({type(exc).__name__}): {exc}", flush=True)
 
     def write(self, file):
         pending = [encode(dict(event="start", version=1, timestamp=self.started,
                                mission=self.mission, capture_id=self.capture_id))]
         count = lost = paired = 0
+        previous_fix = previous_imu = None
         flush_at = time.monotonic()+1
         while True:
             tick = time.monotonic()
@@ -112,6 +121,13 @@ class SensorLog:
             count += len(row["lidar"])
             paired += sum(p["paired"] for p in row["lidar"])
             lost += row["lost"]
+            self.packets, self.lost = count, lost
+            if row["gps"]["valid"] and row["gps"]["last_update"] != previous_fix:
+                previous_fix = row["gps"]["last_update"]
+                self.fix_updates += 1
+            if row["imu"]["valid"] and row["imu"]["last_update"] != previous_imu:
+                previous_imu = row["imu"]["last_update"]
+                self.imu_updates += 1
             pending.append(encode(row))
             done = self.last is not None and self.cursor >= self.last
             if done:

@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -7,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from modules.filare_recording import FilareRecording
+from modules.lidar_live import LidarFeed
+from modules.witmotion import SOURCE
 from modules.replay_recorder import ReplayRecorder, recording_names
 from modules.web_replay import ReplaySession, WebReplay
 from test_web_replay import FakeFollower, FakeSocket, ROOT
@@ -42,11 +45,11 @@ class ReplayRecorderTests(unittest.IsolatedAsyncioTestCase):
         return (dict(lat=45, lon=11, rtk_status="FIX", last_update=self.fix), {},
                 dict(connected=True, age_seconds=0), time.time())
 
-    async def begin(self, armed):
+    async def begin(self, armed, full=False):
         self.task = asyncio.create_task(self.replay.run(self.session, FakeFollower(), 30, record_trace=True))
         self.addAsyncCleanup(self.cleanup_run)
         await self.socket.until("ready")
-        self.replay.set_capture(self.session, armed)
+        self.replay.set_capture(self.session, armed, full)
         self.assertFalse(self.rec.busy)
         self.assertIsNone(self.session.last_hold)
         pulse = await self.socket.until("presence")
@@ -96,6 +99,50 @@ class ReplayRecorderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.replay.owner, self.session)
         self.assertIsNone(self.session.stop_reason)
         self.assertNotIn((0,0), self.commands)
+
+    async def test_full_capture_keeps_drive_and_links_existing_sensor_logs(self):
+        feed = LidarFeed()
+        feed.snapshot = lambda: dict(error="Nessuna corsia")
+        def raw_since(cursor):
+            feed.sequence = cursor+1
+            return feed.sequence, [(feed.sequence, time.monotonic(), time.time(), [(0, 1000, 24)])], None
+        feed.raw_since = raw_since
+        self.replay.offsets_dir = self.root / "scostamenti"
+        self.replay.sensor_readers = (
+            lambda: dict(self.snapshot()[0], last_update=time.time()),
+            lambda: dict(source=SOURCE, last_update=time.time(), heading_deg=12, roll=1, pitch=2, yaw=3))
+        with patch("modules.replay_offsets.lidar", feed):
+            await self.begin(True, full=True)
+            await self.socket.until("trace_samples")
+            await asyncio.sleep(.25)
+            self.replay.stop("Arresto operatore")
+            await self.task
+            await self.rec.shutdown()
+        self.assertEqual(self.commands[-1], (0, 0))
+        mission = json.loads(next(self.root.glob("*.json")).read_bytes())
+        full = mission["full_recording"]
+        self.assertEqual(mission["capture_warning"], "")
+        self.assertGreater(full["imu_updates"], 0)
+        self.assertGreater(full["samples"], mission["points_count"])
+        folder = self.root / "media" / mission["capture"]["id"]
+        rows = [json.loads(line) for line in (folder / full["drive"]).read_text().splitlines()]
+        self.assertEqual(rows[0]["reference"]["mission"], "Giro 2")
+        self.assertEqual(rows[1]["pwm"], [10, 10])
+        self.assertTrue(rows[1]["rtcm_connected"])
+        self.assertEqual(rows[-1]["event"], "stop")
+        self.assertEqual(len(rows)-2, full["samples"])
+        self.assertTrue((self.replay.offsets_dir / full["offsets"]).is_file())
+        with gzip.open(self.replay.offsets_dir / full["sensors"], "rt") as file:
+            sensors = [json.loads(line) for line in file]
+        self.assertEqual(sensors[0]["capture_id"], rows[0]["sensor_id"])
+        self.assertEqual(sensors[1]["imu"]["yaw"], 3)
+        self.assertEqual(sensors[-1]["event"], "stop")
+
+    async def test_full_capture_unavailable_does_not_silently_record_only_video(self):
+        self.replay.set_capture(self.session, True, True)
+        self.assertEqual((await self.socket.until("capture_status"))["capture_phase"], "error")
+        self.assertFalse(self.session.record_media)
+        self.assertFalse(self.rec.busy)
 
     def test_recording_names(self):
         from datetime import datetime, timezone

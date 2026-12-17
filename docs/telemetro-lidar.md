@@ -141,6 +141,29 @@ Il file distingue PWM dello slider, obiettivo rettilineo, comandi SX/DX, velocit
 
 Ogni campione può includere l'ultima riga degli scarti disponibile entro 350 ms. Confronta gli orari UTC e campione_utc per distinguere le due acquisizioni. Righe ripetute o assenti sono possibili. Le colonne vuote indicano dati mancanti. Conserva i file originali del Raspberry per analizzare tutti i raggi LiDAR e i campioni IMU.
 
+### Fase 7.3.14 · Sincronizzazione degli scarti registrati
+
+Il confronto diretto conserva il limite di 300 ms. In Riproduzione il registratore può completare una riga intermedia dopo il FIX successivo. Il telemetro dal vivo continua a mostrare soltanto il confronto diretto. La guida, la supervisione e il registro grezzo dei pacchetti mantengono le regole precedenti.
+
+- Nel CSV guida dell'HP e nel CSV del Rover, `OK` indica il confronto diretto. `OK interpolato` indica una stima. Conta le due categorie separatamente. La traccia percorsa visualizzata sull'HP può aggiornarsi a blocchi con circa un secondo di ritardo.
+- Per la stima si sottrae dall'ora del campione l'età mediana dei ritorni LiDAR validi della scansione. Si interpolano lo scarto RTK con segno e la progressiva tra due proiezioni valide che racchiudono tale istante. La separazione massima è 1,25 s. L'avanzamento ammesso è 0–1,5 m e la variazione della tangente è al massimo 10°. Non si ricostruiscono i singoli raggi in movimento.
+- Si usa la prua calibrata più vicina nello storico IMU a 20 Hz, entro 100 ms. L'orientamento rispetto alla tangente interpolata deve rientrare in ±35° e concordare con la corsia entro 10°. Un campione di manovra o FIX non valido interrompe la coppia. Alla chiusura le righe senza secondo FIX restano senza stima.
+- Il CSV sul Raspberry e gli scarti nel JSONL dell'HP riportano anche `metodo_rtk`, `ritardo_scansione_ms`, `dt_imu_ms` (scansione meno IMU) e `intervallo_fix_ms`. Per le stime `eta_fix_ms` rimane vuoto. I tempi si riferiscono alla ricezione sul Rover. L'interpolazione non corregge la distanza fisica fra antenna e LiDAR.
+
+**Verifica sul campo da completare.** Il 17 dicembre 2026 il file B include A. Su 1.824 righe risultano 446 confronti diretti e 1.512 stime di corsia disponibili. Per il collaudo annotare separatamente il totale, le righe con corsia su tratti regolari, i confronti diretti e quelli interpolati. Verificare anche la continuità degli scarti ai passaggi tra i due metodi. Salvare i CSV e i corrispondenti `.sensori.jsonl.gz` da `missions/scostamenti/` insieme a CSV guida e JSONL percorso dell'HP.
+
+### Registrazione completa da Riproduzione
+
+Seleziona **Registra tutto** prima di partire. La modalità comprende la camera USB 1 e il LiDAR del pulsante video. I due pulsanti si escludono. Un avvio a corsa iniziata copre solo il periodo successivo per video e registro guida. La chiusura manuale del video lascia attivi gli scostamenti e i sensori automatici fino alla fine della riproduzione. Alla pausa attendi la conferma, poi seleziona di nuovo la modalità per il segmento successivo.
+
+Conserva i tre gruppi di file del Raspberry.
+
+- `missions/Riproduzione_*.json` con i FIX distinti e validi, gli orari, `capture.id` e l'indice `full_recording`.
+- `missions/media/<capture.id>/` con `video.mkv`, `lidar.jsonl` e il file indicato da `full_recording.drive`. Il JSONL di guida contiene la traccia di riferimento, i parametri disponibili, le sequenze con posizione, prua, velocità GPS, PWM comandati, avvisi, connessione ed età delle correzioni RTCM. Per gli scostamenti usa la chiave `campione_utc`. Se manca, il campione non aveva una riga recente.
+- `missions/scostamenti/` con il CSV e il registro compresso indicati da `full_recording.offsets` e `full_recording.sensors`. Il campo `sensor_id` identifica lo stesso segmento anche se il video inizia più tardi. I contatori di questi due file riguardano il segmento intero.
+
+Verifica che i contatori avanzino. Un flusso assente o una perdita può rendere la registrazione parziale. Controlla anche gli eventi finali dei registri. La funzione è passiva. Non registra la seconda camera né i byte RTCM grezzi. I comandi PWM non misurano la rotazione delle ruote.
+
 ### Prima esportazione manuale del 17 dicembre 2026
 
 Il file del browser `corsia-2026-12-17T13-38-55.711Z.csv` contiene 1.882 righe in 10 min 13 s, con interruzioni fino a circa 114 s. Le percentuali descrivono i campioni disponibili, non la copertura temporale continua.
