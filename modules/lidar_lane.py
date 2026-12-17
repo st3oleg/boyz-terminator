@@ -81,5 +81,11 @@ def estimate_lane(scan):
     if noise > .11:
         return {"error": "Punti troppo dispersi"}
     good = noise < .07 and all(len(s.points) >= 5 and s.span >= 3 for s in (left, right))
+
+    def extent(side):
+        along = [(y+slope*x)/norm for _, x, y in side.points]
+        return min(along), max(along)
+
     return dict(left=sx, right=dx, width=sx+dx, offset=(sx-dx)/2,
+                spans=(extent(left), extent(right)),
                 angle=-degrees(atan(slope)), quality="buono" if good else "limitato")

@@ -49,6 +49,7 @@ from modules.gcs_presence import GCS_PROTOCOL, GCS_PRESENCE_PERIOD_S, GCS_SEND_T
 from modules.mission_archive import mission_body, persist_mission, save_local_mission
 from modules.replay_recorder import ReplayRecorder
 from modules.lidar_live import lidar
+from modules.lane_memory import memory_view
 from modules.filare_recording import ARTIFACTS, CAMERA_STREAMS, FilareRecording, artifact_path
 from modules.route_replay import RouteReplay, load_mission, list_mission_history, _finite
 from modules.follow_route import (ENTRY_RADII_M, STRAIGHT_ALIGNMENT_DEG, STRAIGHT_ENTRY_RADIUS_M,
@@ -499,6 +500,7 @@ async def handle_telemetro(request):
 async def handle_lidar_live(request):
     sample = lidar.snapshot()
     sample["rtk"] = replay_offset(web_replay.owner, time.time())
+    sample["memory"] = await asyncio.to_thread(memory_view, (gps.get_data, imu.get_data), sample)
     return web.json_response(sample, headers={"Cache-Control": "no-store"})
 
 

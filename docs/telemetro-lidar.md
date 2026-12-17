@@ -31,7 +31,7 @@ La vista disegna ogni segmento verde tra il primo e l'ultimo ritorno che sostien
 
 Con **Possibili ostacoli in corsia** attivo, un pallino rosso evidenzia il ritorno più vicino di ciascun gruppo, anche a poppa. Il browser considera i punti visibili interni alla corsia stimata, con un margine di 35 cm dai due filari. Lungo la corsia considera l'estensione complessiva dei due lati più 50 cm alle estremità. Raggruppa punti collegati da passi fino a 40 cm. Le soglie sono sperimentali. Un punto isolato può essere rumore e due persone vicine possono formare un solo gruppo. Nessuna classificazione di persone o comando di arresto.
 
-Senza una stima valida della corsia i marcatori sono sospesi. La vista usa solo la scansione corrente e non mantiene ancora una mappa durante le svolte. I pallini non cambiano gli scarti registrati. I CSV degli scarti non contengono i raggi necessari per ricostruire gli ostacoli.
+Senza una stima valida della corsia i marcatori rossi sono sospesi. Usano solo la scansione corrente. I pallini non cambiano gli scarti registrati. I CSV degli scarti non contengono i raggi necessari per ricostruire gli ostacoli.
 
 ### Fase 7.3.6 · Confronto con la traccia RTK
 
@@ -65,7 +65,7 @@ In caso di errore consulta `journalctl -u terminator-rover.service -b --no-pager
 
 ### Fase 7.3.9 · Registrazione sincronizzata dei sensori
 
-Durante Riproduzione web il Rover salva in `missions/scostamenti/` anche un file `Riproduzione_AAAA-MM-GG_HH-MM-SS_id.sensori.jsonl.gz`. Il nome di base coincide con quello del CSV della corsa. Non occorre aprire il telemetro o registrare il video. La pagina continua a mostrare solo la scansione corrente. La ricostruzione delle corsie durante la svolta resta da implementare.
+Durante Riproduzione web il Rover salva in `missions/scostamenti/` anche un file `Riproduzione_AAAA-MM-GG_HH-MM-SS_id.sensori.jsonl.gz`. Il nome di base coincide con quello del CSV della corsa. Non occorre aprire il telemetro o registrare il video.
 
 Il file contiene righe JSON compresse in blocchi gzip concatenati. Si legge con `gzip.open` in Python oppure con `gzip -dc` su Linux. Le righe sono di tre tipi.
 
@@ -86,6 +86,18 @@ gzip -dc "$ultimo" | tail -n 1
 ```
 
 Il journal usa il prefisso `[SENSORI]`. Sotto 256 MiB disponibili la scrittura si interrompe. Salva i file fuori dal Rover prima di riavviare se il filesystem è volatile. La frequenza e il carico reali richiedono un controllo sul Raspberry.
+
+### Fasi 7.3.10 e 7.3.11 · Fine filare e memoria dei filari
+
+Nel telemetro lascia attiva **Memoria dei filari** e seleziona un raggio di 10 o 15 m. I segmenti viola tratteggiati rappresentano osservazioni recenti. I punti arancioni indicano le due estremità stimate. La spunta nasconde o mostra lo storico senza cancellarlo. Durante la svolta il telemetro sospende le linee verdi, il centraggio e i marcatori rossi fino al riconoscimento di una nuova corsia stabile. La memoria non alimenta la guida o le misure del CSV automatico.
+
+Il Rover aggiorna la memoria dalle richieste del telemetro e durante la raccolta automatica degli scarti di Riproduzione anche con la pagina chiusa. Il calcolo usa i ritorni disponibili senza il filtro qualità della pagina. Il servizio mantiene in RAM fino a 32 coppie di segmenti e 8 coppie di estremità per un massimo di 120 secondi. Il riavvio azzera la memoria. Le registrazioni precedenti non vengono caricate nella vista.
+
+La proiezione usa coordinate locali est e nord e la prua della bussola. Serve un FIX RTK entro 1,5 s e una prua IMU calibrata entro 0,5 s. Se mancano, la vista sospende la proiezione. Questi limiti sono distinti dai 300 ms del confronto con la traccia. La posizione del LiDAR è approssimata con quella dell'antenna. Disassamento, ritardo del FIX ed errori della bussola possono spostare i segmenti durante la rotazione.
+
+Per acquisire la corsia servono almeno tre osservazioni coerenti con supporto buono in almeno 0,35 s. Dopo aver visto entrambi i lati estendersi per almeno 2,5 m davanti e aver percorso almeno 1 m, il modello cerca due estremità entro 1,8 m in avanti. Le confronta con i punti più avanzati già osservati per evitare di scambiare un vuoto tra piante per la fine del filare. Tre osservazioni ravvicinate e compatibili producono **Possibile fine filare**. Una variazione della prua di almeno 25° rispetto alla corsia oppure il superamento di entrambe le estremità di oltre 50 cm conferma la stima recente. Una svolta senza evidenza sufficiente conserva lo storico senza aggiungere punti arancioni.
+
+Le soglie sono sperimentali. I test sintetici coprono svolta, uscita rettilinea, ricomparsa dei filari, avanzamento lento, perdita di localizzazione e scadenza dello storico. Per eseguirli usa `python3 -B -m unittest discover -s tests -p test_lane_memory.py`. Verifica sul campo la corrispondenza tra i punti arancioni e gli ultimi pali. La memoria rappresenta superfici osservate dal sensore e non certifica la posizione dei pali.
 
 ### Verifiche locali
 

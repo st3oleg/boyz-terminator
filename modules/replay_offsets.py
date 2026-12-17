@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 
 from modules.lidar_lane import estimate_lane
+from modules.lane_memory import memory_view
 from modules.lidar_live import lidar
 from modules.replay_recorder import recording_names
 from modules.replay_sensors import SensorLog
@@ -19,8 +20,9 @@ HEADER = ("campione_utc", "sx_m", "dx_m", "larghezza_m", "scarto_dx_m", "prua_dx
 PERIOD = .2
 
 
-def offset_row(at, scan, rtk, mission):
-    lane = estimate_lane(scan)
+def offset_row(at, scan, rtk, mission, lane=None):
+    if lane is None:
+        lane = estimate_lane(scan)
     delta = None
     status = rtk.get("error")
     if not status:
@@ -42,6 +44,7 @@ class OffsetLog:
         self.session = session
         self.read_rtk = read_rtk
         self.started = started
+        self.sensor_readers = sensor_readers
         self.capture_id = uuid4().hex[:12]
         source = (session.replay_input or {}).get("mission") or {}
         self.mission = str(source.get("mission") or "Traccia").strip()[:100]
@@ -65,7 +68,10 @@ class OffsetLog:
         await asyncio.wait(tasks, timeout=1)
 
     def append(self, at, scan, rtk):
-        row = offset_row(at, scan, rtk, self.mission)
+        lane = estimate_lane(scan)
+        if self.sensor_readers:
+            memory_view(self.sensor_readers, scan, lane)
+        row = offset_row(at, scan, rtk, self.mission, lane)
         if not self.count:
             _, name = recording_names(self.started, self.capture_id)
             self.path = self.directory / Path(name).with_suffix(".csv")
