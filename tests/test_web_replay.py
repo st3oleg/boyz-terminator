@@ -359,7 +359,14 @@ class ResumePoseTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 replay_parameters(profile, {key: outside})
         capability = parameter_capability(self.replay.profile_path)
-        self.assertEqual(set(capability["additional_fields"]), set(limits) | {"straight_pwm_pct"})
+        self.assertEqual(set(capability["additional_fields"]), set(limits) | {"straight_pwm_pct", "lidar_centering"})
+        self.assertEqual(replay_parameters(profile, {}, supervised=True)["lidar_centering"], 0)
+        self.assertEqual(replay_parameters(profile, {"lidar_centering": 1}, supervised=True)["lidar_centering"], 1)
+        for invalid in (True, -1, .5, 2, "1"):
+            with self.assertRaises(ValueError):
+                replay_parameters(profile, {"lidar_centering": invalid}, supervised=True)
+        with self.assertRaises(ValueError):
+            replay_parameters(profile, {"lidar_centering": 1})
         self.assertEqual(capability["additional_fields"]["straight_pwm_pct"],
                          {"min": 40, "default": 40, "max": 70})
         self.assertEqual(capability["fields"]["max_speed_mps"]["default"], .9)

@@ -109,6 +109,7 @@ def replay_parameter_spec(profile, *, extended=True, supervised=False):
     if extended:
         if supervised and pwm_min < min(pwm_max, STRAIGHT_TRACTION_MAX_PCT):
             fields["straight_pwm_pct"] = (pwm_min, pwm_min, min(pwm_max, STRAIGHT_TRACTION_MAX_PCT))
+            fields["lidar_centering"] = (0, 0, 1)
         fields.update({
             "pwm_min_pct": (pwm_min, pwm_min, pwm_max),
             "pwm_max_pct": (pwm_max, min(pwm_max, max(1, pwm_min)), pwm_max),
@@ -134,6 +135,8 @@ def replay_parameters(profile, overrides, *, supervised=False):
         if type(value) not in (int, float) or not limits["min"] <= value <= limits["max"]:
             raise ValueError(f"Parametro {key} fuori dai limiti del Rover")
         values[key] = value
+    if "lidar_centering" in values and values["lidar_centering"] not in (0, 1):
+        raise ValueError("Parametro lidar_centering non valido")
     if supervised:
         values.update(dict.fromkeys(ANGLED_LOOKAHEAD_FIELDS, values["lookahead_m"]))
     elif not values["lookahead_70_m"] <= values["lookahead_45_m"] <= values["lookahead_m"]:

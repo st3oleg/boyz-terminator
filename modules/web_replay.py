@@ -20,6 +20,7 @@ from modules.geofence_store import load_geofence, normalize_geofence
 from modules.pure_pursuit import latlon_to_local_xy
 from modules.replay_log import ReplayLog
 from modules.replay_offsets import OffsetLog
+from modules.lidar_centering import Centering
 from modules.route_replay import MAX_FIX_AGE_S, WEB_LOOKAHEAD_M, RouteReplay, _finite, sample_age, sensor_checks
 from modules.witmotion import MAX_AGE_S as COMPASS_MAX_AGE_S, compass_heading
 
@@ -145,6 +146,7 @@ def trace_sample(follower, snapshot, pwm, plan, index, *, use_compass, offsets=N
                       "target_pct": plan.get("straight_target_pct"),
                       "ceiling_mps": plan.get("speed_ceiling_mps"),
                       "curvature": plan.get("command_curvature_1pm"),
+                      "centering": plan.get("centering"),
                       "slowdown": plan.get("slowdown"), "braking": plan.get("straight_braking"),
                       "alert": plan.get("alert"), "offsets": observation},
             "fix_timestamp": fix if age is not None else None, "fix_valid": fix_valid,
@@ -994,6 +996,7 @@ class WebReplay:
         presence_task = None
         run_log = None
         offsets = None
+        centering = Centering()
         trace_buffer = deque(maxlen=TRACE_BUFFER_SIZE) if record_trace else None
         trace_task = None
         trace_count = 0
@@ -1166,6 +1169,16 @@ class WebReplay:
                     if rotation:
                         last_rotation = {"timestamp": snapshot[-1], **rotation}
                     if trace_buffer is not None:
+                        if getattr(follower, "parameters", {}).get("lidar_centering"):
+                            straight = (plan.get("straight_target_pct") is not None
+                                        and plan.get("phase") == "traccia"
+                                        and not any(plan.get(k) for k in ("straight_braking", "slowdown",
+                                                    "alert", "recovery", "pivot_required", "traction_recovery"))
+                                        and snapshot[0].get("rtk_status") == "FIX"
+                                        and (plan.get("gnss_speed_mps") or 0) >= .05
+                                        and follower.ordered.is_straight_ahead(7, 10))
+                            plan["centering"] = centering.evaluate(
+                                offsets.latest if offsets is not None else None, snapshot[-1], straight)
                         trace_buffer.append(trace_sample(follower, snapshot, command, plan, trace_count,
                                                          use_compass=self.use_compass, offsets=offsets))
                         trace_count += 1
