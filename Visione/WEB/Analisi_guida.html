@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Analisi guida · Terminator</title>
+<link rel="stylesheet" href="guida.css">
+</head>
+<body>
+<header>
+  <div><small>TERMINATOR &nbsp; / &nbsp; ANALISI GUIDA</small>
+    <h1>AnelloFilari1 <span>· raccordi pianificati</span></h1></div>
+  <div class="session"><b>17 dicembre 2026</b> · <time id="clock">16:45:12</time>
+    <strong>OFFLINE</strong></div>
+</header>
+<p id="loading" role="status">Apertura dei dati locali…</p>
+<main hidden>
+  <div class="panes">
+    <section>
+      <h2>Camera anteriore <label class="green"><input type="checkbox" id="yolo" checked> YOLO</label>
+      <label class="orange"><input type="checkbox" id="pose"> YOLO Pose</label>
+      <button id="person">Prossima persona</button></h2>
+      <div class="view camera"><img id="frame" alt="Ripresa anteriore del Rover"><canvas id="people" width="640" height="480"></canvas><canvas id="projection" width="640" height="480"></canvas><small id="vision"></small></div>
+      <footer><label style="color:#ffdc4c"><input type="checkbox" id="rays" checked> Punti LiDAR</label>
+      <span id="rayStatus"></span><button id="enlarge" aria-pressed="false">Ingrandisci</button></footer>
+      <footer><label><input id="associate" type="checkbox" checked> Associa YOLO</label>
+      <label><input id="measures" type="checkbox" checked> Misure</label>
+      <span style="color:#ff8585" id="personHits"></span><span class="purple" id="rowHits"></span>
+      <span style="color:#ffdc4c" id="genericHits"></span></footer>
+      <small id="assocStatus" style="display:block;padding:0 14px;letter-spacing:0;color:var(--soft)"></small>
+      <div id="measureInfo"></div>
+      <details id="optics"><summary>7.6.4 · Misure e proiezione stimata</summary>
+        <p>Distanza radiale dal LiDAR ai punti rossi. Scarto laterale dall’asse del Rover, negativo a sinistra e positivo a destra. «Davanti» indica ±15 cm. La percentuale riguarda YOLO. L’affidabilità della stima considera numero e dispersione dei punti, età del riquadro e filari visibili. Senza associazione la distanza resta ignota.</p>
+        <p>Rosso · possibile persona. Viola · probabile filare. Giallo · ritorno non assegnato. I numeri contano i punti. Tocca un punto per leggerne la misura. Il rosso nella vista 2D indica invece ostacoli generici.</p>
+        <p>Stima per figure verticali intere. Senza corsia il confronto con i filari è sospeso. I punti LiDAR hanno al massimo 150 ms. L'assenza di punti rossi non esclude una persona.</p>
+        <div><button data-frame="443">Persona DX</button> <button data-frame="746">Centro</button> <button data-frame="4114">Persona SX</button> <button data-frame="1107">Pali</button> <button data-frame="2761">Confronto</button> <button data-frame="199">Lacuna</button></div>
+        <p><button data-frame="4223">Due riquadri · caso dubbio</button> Il riquadro a destra sembra includere una struttura. La distanza dei ritorni non conferma la presenza di una persona.</p>
+        <div id="sliders"></div>
+        <button id="resetOptics">Ripristina stima</button>
+        <p>Posizione della camera rispetto al LiDAR. Dislivello positivo se il LiDAR è più alto. Regolazioni locali fino alla chiusura della pagina.</p>
+      </details>
+      <footer><span id="counter"></span><span id="phase"></span></footer>
+    </section>
+    <section>
+      <h2>LiDAR <small id="obstacleInfo"></small><label>Raggio <select id="radius"><option value="5">5 m</option><option value="10" selected>10 m</option><option value="15">15 m</option></select></label></h2>
+      <div class="view"><canvas id="scan" aria-label="Ritorni e filari rispetto alla prua"></canvas></div>
+      <footer><label class="green"><input type="checkbox" id="lane" checked> Filari</label>
+      <label class="red" title="Possibili ostacoli, anche dietro. Il LiDAR non identifica le persone."><input type="checkbox" id="obstacles" checked> Ostacoli</label>
+      <label class="purple"><input type="checkbox" id="memory" checked> Memoria</label>
+      <label class="orange"><input type="checkbox" id="ends" checked> Estremità</label>
+      <label class="orange" title="Cambia solo le estremità arancioni"><input type="checkbox" id="simEnds" disabled> Simula 7.3.16.2</label></footer>
+      <footer>
+        <label><input id="showTracks" type="checkbox" checked> Persone e ID</label>
+        <label>Ricordo <select id="remember"><option value="0">Off</option><option value="500">0,5 s</option><option value="1000" selected>1 s</option></select></label>
+        <label class="blue"><input id="showPath" type="checkbox" checked> Corridoio</label>
+        <label>Larghezza <select id="pathWidth"><option value="0.8">80 cm</option><option value="1" selected>1 m</option><option value="1.2">1,2 m</option><option value="1.5">1,5 m</option></select></label>
+      </footer>
+      <div id="warningNow" role="status"></div>
+      <div id="tracksInfo"></div>
+      <details id="trackHelp"><summary>7.6.5 · Persone e corridoio simulato</summary>
+        <button data-frame="443">Fuori</button> <button data-frame="746">Dentro</button>
+        <button data-frame="810">In memoria</button> <button data-frame="830">Scaduta</button>
+        <button data-frame="4114">Svolta</button>
+        <p>Rombo rosso in fascia entro 3 m, arancione entro 6 m, azzurro oltre. Il tratteggio indica l’ultima posizione. I rombi piccoli senza ID indicano candidati LiDAR in fascia.</p>
+        <p>La fascia segue i prossimi 6 m della traccia originale. La larghezza è ipotetica. Si verifica il punto stimato, senza ingombro della persona, previsione del movimento o distanza di arresto.</p>
+        <p>Gli ID seguono i riquadri YOLO per un massimo di 1 s senza osservazioni. Possono cambiare o essere scambiati. Il ricordo richiede RTK e IMU. Nessun comando al Rover.</p>
+      </details>
+    </section>
+    <section>
+      <h2>Traccia RTK <a href="WEB/Mappa_permanente.html#singola" target="_blank" rel="noopener" style="color:var(--mint);font-size:13px">Mappa filari ↗</a> <button id="zoom" aria-pressed="false">Segui Rover</button></h2>
+      <div class="view"><canvas id="map" aria-label="Traccia di riferimento e percorso GPS con nord in alto"></canvas></div>
+      <footer><span class="blue">━ Riferimento</span><span class="green">━ Percorsa</span><span id="fix"></span></footer>
+    </section>
+  </div>
+  <section class="metrics">
+   <div>Velocità GPS<b id="speed"></b><span id="limit"></span></div>
+   <div>PWM sx / dx<b id="pwm"></b><span id="target"></span></div>
+   <div>RTK · traccia<b class="blue" id="rtk"></b><span id="source"></span></div>
+   <div>LiDAR · centro<b class="green" id="offset"></b><span id="width"></span></div>
+   <div>LiDAR − RTK<b id="delta"></b><span id="status"></span></div>
+   <div class="imu"><aside>Prua IMU<b id="heading"></b><span id="attitude"></span>
+     <label title="Mostra roll e pitch come registrati dal sensore"><input id="rawAxes" type="checkbox"> Assi originali</label></aside>
+    <canvas id="horizon" width="200" height="200" aria-label="Orizzonte artificiale IMU" title="Orizzonte artificiale · riferimenti ogni 5°"></canvas></div>
+  </section>
+  <section id="warnings">
+    <h2>7.7.1 · Avvisi simulati <small>Solo osservazione · nessun arresto</small>
+    <button id="personRed">Rosso con ID</button><button id="nextRed">Prossimo rosso</button></h2>
+    <div id="warningBar"><canvas id="warningChart" width="2200" height="20" aria-label="Livelli di avviso nel tempo"></canvas><i id="warningCursor"></i></div>
+    <div id="warningTotals"></div>
+    <details id="persistence"><summary>7.7.2 · Confronta la persistenza del rosso</summary>
+      <p>Seleziona una soglia. Il confronto riguarda il rosso continuo, anche se cambia la sorgente. Il primo fotogramma ancora rosso alla soglia o dopo la soglia conferma l’avviso. Il video e la barra superiore conservano gli avvisi immediati.</p>
+      <div class="scrollTable"><table><thead><tr><th>Soglia</th><th>Confermati</th><th>Esclusi</th><th>Con ID</th><th>Ritardo medio</th><th>Massimo</th><th>Falsi esclusi¹</th><th>Reali persi¹</th></tr></thead><tbody id="comparison"></tbody></table></div>
+      <p id="delayInfo"></p>
+      <p>¹ Conta solo gli episodi valutati manualmente. Clicca un tempo per rivedere il fotogramma. Se il video non basta, lascia «Incerto». Le valutazioni restano fino al ricalcolo o alla chiusura della pagina.</p>
+      <label>Mostra <select id="reviewFilter"><option value="all">Tutti</option><option value="excluded">Esclusi</option><option value="close">Esclusi sotto 1 m</option><option value="kept">Confermati</option><option value="id">Con ID</option></select></label>
+      <div class="scrollTable"><table><thead><tr><th>Rosso iniziale</th><th>Origine</th><th>Conferma</th><th>Ritardo</th><th>Min. avviso</th><th>Valutazione</th></tr></thead><tbody id="reviewRows"></tbody></table></div>
+    </details>
+    <details id="otherRuns"><summary>7.7.7 · Manichino disteso e altre prove</summary>
+      <p>Confronto fisso su 15 video diversi da quello del lettore. Fascia 1 m, memoria 1 s e persistenza 200 ms. I comandi del lettore riguardano il giro delle 16:45.</p>
+      <h3>09:37 · Soggetto disteso</h3>
+      <p><a href="WEB/Disteso.html">7.7.8 · Confronta le tre risoluzioni senza LiDAR ↗</a></p>
+      <p>Fra 14,00 e 26,60 s YOLO disegna 9 riquadri su 64 campioni. Sono tutti orizzontali e nessuno contiene punti LiDAR proiettati. Il primo compare a 23,60 s. Nessun rosso iniziale da confermare.</p>
+      <a href="risultati/verifica_777/disteso_777.jpg"><img loading="lazy" style="width:100%" src="risultati/verifica_777/disteso_777.jpg" alt="Sei campioni del soggetto disteso. I tre inferiori mostrano i riquadri gialli di YOLO."></a>
+      <h3>16:41:35 · Anello al 40% PWM</h3>
+      <p>14 rossi iniziali, 6 dopo 200 ms, 4 confermati. I primi due fotogrammi mostrano gli episodi esclusi, gli altri quattro quelli mantenuti. Tempi dei campioni YOLO più vicini alla decisione, in secondi dall’inizio del video.</p>
+      <a href="risultati/verifica_777/anello_777.jpg"><img loading="lazy" style="width:100%" src="risultati/verifica_777/anello_777.jpg" alt="Nei quattro casi mantenuti è visibile una persona."></a>
+      <h3>Confronto per registrazione</h3>
+      <p>Solo le due prove complete hanno la traccia di riferimento e la telemetria di guida sincronizzata. Per le altre si usa una fascia diritta davanti al Rover e una prua interpolata. «LiDAR» indica la quota di fotogrammi con almeno un ritorno recente in qualsiasi direzione.</p>
+      <div class="scrollTable"><table><thead><tr><th>Prova</th><th>Dati</th><th>LiDAR</th><th>Rossi</th><th>200 ms</th><th>Pacchetti</th><th>Bersaglio</th></tr></thead><tbody id="otherRows"></tbody></table></div>
+      <p><a href="risultati/verifica_777/riepilogo.csv" download>Riepilogo CSV</a> · <a href="risultati/verifica_777/episodi.csv" download>Episodi CSV</a> · <a href="risultati/verifica_777/campioni.csv" download>Campioni video CSV</a></p>
+    </details>
+    <details id="spatialAudit"><summary>7.7.6 · Persistenza sullo stesso ostacolo</summary>
+      <p id="spatialTotals" aria-live="polite"></p>
+      <p>Confronto sui rossi originali con i controlli correnti. La colonna «Pacchetti» richiede almeno tre tempi LiDAR distinti su 200 ms, anche di oggetti diversi. «Bersaglio» richiede anche continuità fra fotogrammi, ID compatibili e posizioni coerenti dopo compensazione RTK e IMU.</p>
+      <label><input id="spatialAll" type="checkbox"> Mostra anche gli episodi sotto 200 ms</label>
+      <div class="scrollTable"><table><thead><tr><th>Inizio</th><th>Rosso 200 ms</th><th>Pacchetti</th><th>Bersaglio</th><th>Ritardo extra</th><th>Esito</th></tr></thead><tbody id="spatialRows"></tbody></table></div>
+      <p>Seleziona un tempo per vedere l’originale. Il ritardo è rispetto alla conferma del rosso. Un episodio non confermato resta da valutare. La simulazione non modifica gli avvisi del replay.</p>
+    </details>
+    <details id="redAudit"><summary>7.7.5 · I 12 rossi confermati</summary>
+      <p>Giro delle 16:45 · fascia 1 m · memoria 1 s · persistenza 0,20 s. Analisi fissa anche se cambi i controlli. Seleziona un episodio per vedere il fotogramma di conferma. Tempo video e distanza dal LiDAR si riferiscono a quell’istante.</p>
+      <p>4 episodi con persone, 2 compatibili con vegetazione, 3 possibili anomalie e 3 indeterminati. Nessun palo o tirante identificato con certezza. Più episodi possono riguardare lo stesso oggetto.</p>
+      <div id="redCases">
+        <button data-frame="775">1 · 00:47,00 · 2,91 m</button><span><b>Persona.</b> ID 2. Persona visibile nel corridoio.</span>
+        <button data-frame="2893">2 · 02:55,64 · 2,91 m</button><span><b>Persona.</b> ID 9. Avvicinamento visibile. Il minimo dell’avviso arriva a 37 cm, senza garanzia che sia lo stesso bersaglio.</span>
+        <button data-frame="4309">3 · 04:21,64 · 2,88 m</button><span><b>Persona.</b> ID 10. La persona si sposta verso sinistra.</span>
+        <button data-frame="4378">4 · 04:25,84 · 1,89 m</button><span><b>Persona probabile.</b> Solo LiDAR. Persona visibile in uscita a sinistra, ritorno 49 cm a sinistra e 1,82 m avanti. Possibile prosecuzione del caso 3.</span>
+        <button data-frame="4658">5 · 04:42,84 · 2,41 m</button><span><b>Anomalia possibile.</b> Più gruppi. Il più vicino passa da 26 cm a destra a 41 cm a sinistra. Un solo pacchetto vicino al punto finale.</span>
+        <button data-frame="6687">6 · 06:46,04 · 2,09 m</button><span><b>Anomalia possibile.</b> Distanza in avanti da 2,69 a 2,07 m in 240 ms. Passo di 0,36° e un solo pacchetto vicino alla conferma.</span>
+        <button data-frame="7603">7 · 07:41,72 · 1,82 m</button><span><b>Anomalia possibile.</b> Il ritorno a destra passa da 2,36 a 1,81 m in avanti. Un solo pacchetto vicino alla conferma.</span>
+        <button data-frame="7611">8 · 07:42,20 · 2,53 m</button><span><b>Indeterminato.</b> Il gruppo passa da 16 cm a sinistra a 42 cm a destra. Altri ritorni nella zona, oggetto non distinguibile.</span>
+        <button data-frame="7616">9 · 07:42,48 · 2,66 m</button><span><b>Indeterminato.</b> Due gruppi contemporanei prima della conferma. Possibile prosecuzione del caso 8.</span>
+        <button data-frame="7689">10 · 07:46,92 · 1,70 m</button><span><b>Indeterminato.</b> Due pacchetti vicini a 93 ms di distanza. Possibile vegetazione, immagine insufficiente.</span>
+        <button data-frame="7773">11 · 07:52,00 · 0,58 m</button><span><b>Vegetazione.</b> Ramo confermato dall’operatore nel passaggio delle 07:51. Ritorni ripetuti in avvicinamento.</span>
+        <button data-frame="7806">12 · 07:54,04 · 0,44 m</button><span><b>Vegetazione probabile.</b> Ritorni ravvicinati verso destra, compatibili con il passaggio del ramo. Identità incerta.</span>
+      </div>
+      <p>Per i casi 4–12 abbiamo cercato altri raggi entro 20 cm dal punto di conferma nella mappa RTK, nei 2 secondi prima e dopo. Un punto isolato merita verifica. I 200 ms misurano la continuità del rosso anche quando cambia il bersaglio.</p>
+    </details>
+    <details id="packetAudit"><summary>7.7.4 · Validità dei pacchetti LiDAR</summary>
+      <div id="validityResults"></div>
+      <p>Prudente · passo angolare iniziale fuori da 0,45–1,50° insieme ad almeno tre distanze positive multiple di 256 mm a qualità zero. Esteso · passo sopra 3° oppure almeno tre di quelle distanze.</p>
+      <p>Entrambe le prove conservano i raggi con riscontro entro 18 cm nei 60–350 ms precedenti, dopo compensazione RTK e IMU. Se manca la posa si conservano i raggi. Le scansioni alterate senza altro motivo di rosso restano arancioni. I pulsanti aprono gli originali.</p>
+    </details>
+    <details id="nearAudit"><summary>7.7.3 · Otto avvisi esclusi sotto 1 m</summary>
+      <p>Registrazione delle 16:45 · confronto fisso con soglia 0,20 s, fascia 1 m e memoria 1 s. Le note restano riferite alla configurazione iniziale anche cambiando i controlli. I pulsanti aprono il fotogramma del minimo.</p>
+      <div id="nearCases">
+        <button data-frame="4437">04:29,24 · 26 cm</button><span><b>Incerto.</b> Il rosso parte a 1,88 m. Il minimo arriva 160 ms dopo a destra, con qualità 0 e 4. Possibili ritorni distinti.</span>
+        <button data-frame="4512">04:33,96 · 26 cm</button><span><b>Probabile anomalia.</b> Passo iniziale 11,09° e 11 distanze multiple di 256 mm a qualità zero.</span>
+        <button data-frame="6199">06:16,48 · 66 cm</button><span><b>Probabile presenza fisica.</b> Tre raggi vicini a destra, oltre il campo stimato della camera.</span>
+        <button data-frame="6207">06:16,92 · 62 cm</button><span><b>Probabile presenza fisica.</b> Secondo gruppo a circa 4 cm dal precedente nella mappa RTK. Possibile stesso oggetto sul bordo della fascia.</span>
+        <button data-frame="7139">07:13,52 · 51 cm</button><span><b>Probabile anomalia.</b> Passo iniziale 8,65° e 13 distanze multiple di 256 mm a qualità zero.</span>
+        <button data-frame="7761">07:51,32 · 86 cm</button><span><b>Ramo confermato dall’operatore.</b> Un altro rosso vicino dura 1,60 s.</span>
+        <button data-frame="7797">07:53,48 · 35 cm</button><span><b>Incerto.</b> Tre raggi centrali, possibile prosecuzione dello stesso passaggio. Immagine troppo scura per confermarlo.</span>
+        <button data-frame="7800">07:53,68 · 45 cm</button><span><b>Incerto.</b> Due raggi a destra. Il gruppo si sposta verso il bordo del campo visivo.</span>
+      </div>
+      <p>Le ipotesi non modificano le valutazioni manuali. Una presenza fisica può essere vegetazione. Il solo LiDAR non consente di identificarla.</p>
+    </details>
+    <details id="warningDetails"><summary>Intervalli e tempi osservati</summary>
+    <p>Verde se non emergono interferenze. Arancione per persona entro 6 m anche fuori fascia, ritorno in fascia entro 6 m, memoria o dati insufficienti. Rosso per persona associata o gruppo LiDAR in fascia entro 3 m. Distanze radiali dal LiDAR. Le spunte grafiche non escludono sensori dalla simulazione.</p>
+    <p>Preavviso dal primo campione entro 6 m dello stesso ID fino al rosso, inclusa la memoria continua. «Min. avviso» può includere altri ostacoli. «Min. ID» considera solo le misure dell’ID iniziale durante il rosso. L’ultima colonna indica quanto tempo dopo il rosso si osserva quel minimo. Nessuna previsione di collisione o frenata.</p>
+    <div style="overflow:auto;max-height:300px"><table><thead><tr><th>Arancione</th><th>Rosso</th><th>Origine</th><th>Preavviso</th><th>Durata rosso</th><th>Min. avviso</th><th>Min. ID</th><th>Tempo al min. ID</th></tr></thead><tbody id="warningRows"></tbody></table></div>
+    </details>
+  </section>
+  <section class="player">
+    <div class="controls">
+      <label class="orange"><input type="checkbox" id="simulate" disabled> Ricentraggio simulato</label>
+      <select id="simModel" aria-label="Modello di ricentraggio" disabled>
+        <option value="base">7.4.1 · Base</option>
+        <option value="adaptive">7.4.2 · Adattivo</option>
+        <option value="optimized" disabled>7.4.3 · Ottimizzato</option>
+      </select>
+      <span id="simulationStatus">Per abilitare la simulazione esegui simula_centraggio.py</span>
+      <button id="worse" disabled>Prossimo peggioramento &gt; 1 cm</button>
+      <button id="maxChange" hidden>Massima differenza 7.4.2 ↔ 7.4.3</button>
+    </div>
+    <div class="chartHead"><b>Scostamento laterale · cm</b><span class="blue">━ RTK</span><span class="green">━ LiDAR</span><span class="purple">▧ Svolta</span><span>+ destra · − sinistra</span></div>
+    <div id="timeline"><canvas id="chart"></canvas><div id="cursor"></div>
+    <input id="seek" type="range" min="0" step="1" value="0" aria-label="Posizione nella registrazione"></div>
+    <div class="controls">
+      <button id="prev" title="Fotogramma precedente (←)" aria-label="Fotogramma precedente">❮</button>
+      <button id="play">▶ Riproduci</button>
+      <button id="next" title="Fotogramma successivo (→)" aria-label="Fotogramma successivo">❯</button>
+      <select id="rate" aria-label="Velocità di riproduzione"><option value=".25">0,25×</option><option value=".5">0,5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <b id="elapsed"></b>
+      <span class="spacer"></span>
+      <button id="turn">Prossima svolta ↗</button>
+      <label>Frame <input type="number" id="number" min="1"></label>
+    </div>
+  </section>
+  <div class="info"><span id="ages"></span><span id="alert"></span></div>
+  <details class="report" id="stress">
+    <summary>7.4.4 · Tracce decentrate e anomalie simulate</summary>
+    <p>Prova separata dal video · modello 7.4.3 · PWM 60%. Lo scarto aggiunto resta costante. Il segno positivo indica destra.</p>
+    <label>Scenario <select id="caseMode">
+      <option value="controlled">Filari ideali · 30 s</option>
+      <option value="replay">Scarti registrati · 74 m</option>
+      <option value="events">Anomalie · 3 s con scarto iniziale +20 cm</option>
+    </select></label>
+    <div style="overflow:auto"><table id="caseResults"></table></div>
+    <p id="caseNote">Esegui scenari_centraggio.py per generare il confronto.</p>
+  </details>
+  <details class="report">
+    <summary>Analisi del giro · 2 inversioni e 1 segnalazione breve</summary>
+    <p id="simReport"></p>
+    <p id="compareReport"></p>
+    <p id="optReport"></p>
+    <p>La linea arancione stima lo scarto dal centro con una correzione laterale virtuale. Il modello riutilizza le scansioni e le velocità registrate. Il video e le altre misure restano originali. La stima si interrompe fuori dai rettilinei validi.</p>
+    <p>Nei 2.265 confronti fuori dallo stato di svolta lo scostamento assoluto mediano è di <b>1,66 cm dalla traccia RTK</b> e <b>10,97 cm dal centro LiDAR</b>. Le due distanze hanno riferimenti diversi.</p>
+    <p><button data-frame="1107">01:07.20 · Collinetta</button> Confronta il video con l’orizzonte. La vista predefinita scambia roll e pitch in base al movimento della camera. Spunta «Assi originali» per vedere i dati grezzi.</p>
+    <p><button data-frame="3321">16:48:34 · Avviso breve</button> La prua cambia di 0,4° in 0,61 s. Compaiono due estremità arancioni.</p>
+    <p><button data-frame="3574">16:48:49 · Prima inversione</button> 20 segmenti viola comuni, due estremità già presenti. Dispersione mediana di 7,84 cm e 7,12 cm rispettivamente.</p>
+    <p><button data-frame="8493">08:35.76 · Lato destro</button> Un ritorno a 4,49 m estende il filare destro da 2,04 a 4,21 m in avanti. <button data-frame="8497">Subito dopo</button> La stima torna a 1,86 m, ma la memoria conserva il punto lontano.</p>
+    <p><button data-frame="8657">08:45.72 · Superamento</button> La simulazione mostra la seconda coppia dopo il superamento. Disattiva «Simula 7.3.16.2» per vedere le estremità originali. Usa un raggio di almeno 10 m.</p>
+    <p><button data-frame="8876">16:54:11 · Seconda inversione</button> 14 segmenti viola comuni, dispersione mediana di 6,64 cm. Coppia arancione presente in 0/226 campioni originali e 226/226 simulati. Nella prima inversione 219/219 in entrambe le versioni.</p>
+    <p id="missingEnds" hidden>Simulazione assente o non allineata. Esegui estremita_guida.py e riapri la pagina.</p>
+    <p>La dispersione confronta i punti memorizzati con la loro posizione mediana usando GPS e IMU interpolati. Non misura la distanza dai pali reali. I pallini rossi indicano possibili ostacoli, senza identificarli come persone.</p>
+  </details>
+</main>
+<script src="corsia_guida.js"></script>
+<script src="risultati/guida_164512/centraggio.js"></script>
+<script src="risultati/guida_164512/scenari.js"></script>
+<script src="risultati/guida_164512/estremita.js"></script>
+<script src="risultati/guida_164512/persone.js"></script>
+<script src="proiezione.js"></script>
+<script src="associazione.js"></script>
+<script src="persone_2d.js"></script>
+<script src="avvisi.js"></script>
+<script src="risultati/guida_164512/tempi_raggi.js"></script>
+<script src="spaziale.js"></script>
+<script src="persistenza.js"></script>
+<script src="risultati/guida_164512/validita.js"></script>
+<script src="validita.js"></script>
+<script src="risultati/verifica_777/prove.js"></script>
+<script src="guida.js"></script>
+</body></html>

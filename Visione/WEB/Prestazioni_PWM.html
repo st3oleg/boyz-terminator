@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prestazioni PWM · Terminator</title>
+<link rel="stylesheet" href="../guida.css">
+<style>
+body{max-width:1240px}a{color:var(--mint)}p{color:var(--soft);line-height:1.55}
+section{margin:14px 0;padding:16px}h2{padding:0;min-height:32px}
+table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{text-align:right;padding:10px;border-bottom:1px solid var(--edge)}
+th{color:var(--soft);font-size:12px}th:first-child,td:first-child{text-align:left}
+#cards{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}#cards section{margin:0}
+svg{display:block;width:100%;font-size:13px;overflow:visible}svg text{fill:#b5cbd6}
+circle{cursor:pointer;opacity:.82}circle:hover,circle:focus{stroke:white;stroke-width:2;opacity:1}
+#detail{min-height:38px;display:block;padding:10px;background:#193143;border-radius:8px;margin:12px 0}
+@media(max-width:760px){#cards{grid-template-columns:1fr}section{padding:10px}select{max-width:100%}}
+</style>
+<header><div><small>TERMINATOR · 17 DICEMBRE 2026 · OFFLINE</small>
+<h1>Velocità, precisione e stabilità</h1></div><a href="index.html">Tutte le viste</a></header>
+<div class="controls"><label>Tratto comune <select id="segment">
+<option value="corsia3_-61_13">74 m · 58% e 60%</option>
+<option value="corsia1_-65_-57">8 m · 40% e 60%</option>
+<option value="corsia3_-61_-24">Primi 37 m · 58% e 60%</option>
+<option value="corsia3_-24_13">Ultimi 37 m · 58% e 60%</option>
+</select></label><span id="legend"></span></div>
+<section><h2>Stesso tratto, stesso verso <small id="coverage"></small></h2>
+<div style="overflow:auto"><table><thead><tr><th>Slider</th><th>Tempo</th><th>Velocità media</th><th>Errore RTK</th><th>Scarto LiDAR</th><th>Variazione prua</th><th>Sotto 50%</th></tr></thead><tbody id="results"></tbody></table></div>
+<p id="summary">Dati mancanti. Esegui confronto_pwm.py.</p>
+<small>RTK E LIDAR · MEDIANE ASSOLUTE</small>
+<p>RTK misura lo scarto dalla traccia originale, LiDAR dal centro corsia. “Sotto 50%” conta i campioni in modalità rettilineo senza rallentamento con almeno un comando motore sotto il 50%. Il tempo comprende anche le correzioni.</p></section>
+<div class="controls"><h2>Confronto per tratto</h2><label>Asse orizzontale <select id="axis"><option value="speed">Velocità effettiva</option><option value="start">Distanza percorsa</option></select></label></div>
+<output id="detail"></output><div id="cards"></div>
+<p>Ogni punto rappresenta fino a 2 m. Più in alto significa maggiore scarto o maggiore variazione. Per prua e spostamento laterale si usa la media quadratica delle variazioni ogni metro. Anche le correzioni di guida contribuiscono a questi valori. Ogni impostazione è stata provata una volta sul tratto selezionato. I grafici mostrano associazioni e non dimostrano un effetto causale della velocità.</p>
+<script src="../risultati/guida_164512/confronto_pwm.js"></script>
+<script>
+const $=id=>document.getElementById(id),fmt=(x,n=2)=>x.toFixed(n).replace('.',',');
+const colors={40:'#ffae78',58:'#70ceff',60:'#73efbb'};
+const metrics=[['rtk','Errore dalla traccia RTK','cm'],['lidar','Scarto dal centro LiDAR','cm'],['yaw','Variazione della prua','°'],['lateral','Variazione laterale','cm']];
+function render(){
+  const pair=Object.entries(window.provePWM).filter(([k])=>k.startsWith($('segment').value+'_PWM')).map(([k,r])=>({...r,p:k.split('PWM')[1]}));
+  const [a,b]=pair;
+  $('legend').innerHTML=pair.map(r=>'<b style="color:'+colors[r.p]+'">● PWM '+r.p+'%</b>').join(' &nbsp; ');
+  $('results').innerHTML=pair.map(r=>'<tr><td style="color:'+colors[r.p]+'">'+r.p+'%</td>'+[fmt(r.seconds,1)+' s',fmt(r.speed,3)+' m/s',fmt(r.rtk_cm[0])+' cm',fmt(r.lidar_cm[0])+' cm',fmt(r.yaw_rms_deg)+'°',r.below50+'/'+r.straight_samples].map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('');
+  $('coverage').textContent='LiDAR · '+a.lidar_m+' m comuni su '+a.m;
+  const fast=a.seconds<b.seconds?a:b, accurate=a.rtk_cm[0]<b.rtk_cm[0]?a:b;
+  $('summary').textContent='Il '+fast.p+'% ha impiegato '+fmt(Math.abs(a.seconds-b.seconds),1)+' s in meno. Il '+accurate.p+'% ha avuto lo scarto RTK mediano più basso.'+(a.m===8?' Il tratto breve è vicino alla testata.':'');
+  $('detail').textContent='Tocca un punto per leggere i valori del tratto.';
+  $('cards').replaceChildren();
+  const axis=$('axis').value, points=pair.flatMap(r=>r.blocks.map(q=>({...q,p:r.p})));
+  const maxX=axis==='speed'?Math.ceil(Math.max(...points.map(q=>q.speed))*10)/10:a.m;
+  for(const [key,title,unit] of metrics){
+    const box=document.createElement('section'), rows=points.filter(q=>q[key]!=null);
+    const top=Math.max(1,Math.ceil(Math.max(...rows.map(q=>q[key]))));
+    let svg='<svg viewBox="0 0 500 245" role="group" aria-label="'+title+'">';
+    for(let i=0;i<=4;i++){
+      const y=195-i*44,x=48+i*108;
+      svg+='<path stroke="#304958" d="M48 '+y+'H480"/><text x="40" y="'+(y+4)+'" text-anchor="end">'+fmt(top*i/4,2)+'</text><text x="'+x+'" y="216" text-anchor="middle">'+fmt(maxX*i/4,axis==='speed'?2:1)+'</text>';
+    }
+    svg+='<text x="264" y="240" text-anchor="middle">'+(axis==='speed'?'Velocità media (m/s)':'Inizio tratto (m)')+'</text>';
+    const description=q=>'PWM '+q.p+'% · '+q.start+'–'+q.end+' m · '+fmt(q.speed,3)+' m/s · '+title+' '+fmt(q[key])+' '+unit;
+    for(const q of rows)svg+='<circle tabindex="0" aria-label="'+description(q)+'" cx="'+(48+432*q[axis]/maxX)+'" cy="'+(195-176*q[key]/top)+'" r="4.3" fill="'+colors[q.p]+'"/>';
+    box.innerHTML='<h2>'+title+' ('+unit+')</h2>'+svg+'</svg>';
+    box.querySelectorAll('circle').forEach((el,i)=>el.onfocus=el.onpointerenter=el.onclick=()=>$('detail').textContent=description(rows[i]));
+    $('cards').append(box);
+  }
+}
+if(window.provePWM){$('segment').onchange=$('axis').onchange=render;render()}
+</script></html>

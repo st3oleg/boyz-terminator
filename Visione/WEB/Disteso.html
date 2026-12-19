@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Persone senza LiDAR · Terminator</title>
+<style>
+*{box-sizing:border-box}body{background:#09151e;color:#edf5fa;font:16px/1.5 system-ui;margin:auto;padding:24px;max-width:1500px}
+a,small{color:#71e8ca}small{font-weight:bold;letter-spacing:.08em}h1{font-size:clamp(23px,3vw,34px);line-height:1.2;margin:14px 0}
+p,footer{color:#b4cad8}nav,section,header{display:flex;flex-wrap:wrap;gap:10px;align-items:center}header,section{justify-content:space-between}
+article,section{background:#12232e;border:1px solid #2a4353;border-radius:14px;padding:14px}
+main{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:16px 0}article{min-width:0}
+canvas{display:block;width:100%;margin:12px 0;border-radius:6px}button{background:#203948;border:1px solid #466477;color:inherit;padding:9px 13px;border-radius:8px;cursor:pointer;font:inherit}
+button:hover,button:focus{border-color:#71e8ca}#play{background:#83ebc7;color:#09151e;font-weight:bold}
+input{width:100%;accent-color:#83ebc7}output{font-variant-numeric:tabular-nums;font-weight:bold}
+.active{color:#ffb364}.seen{color:#79dafa}article p{font-size:14px;margin:6px 0}article button{width:100%;margin-top:8px}
+#bars{margin:12px 0}#bars div{display:grid;grid-template-columns:42px 1fr;align-items:center;font-size:13px}
+#bars canvas{margin:3px 0;cursor:crosshair;height:22px;border-radius:3px}
+@media(max-width:850px){main{grid-template-columns:1fr}body{padding:12px}}
+
+.memory{color:#dab1ff}button[aria-pressed=true]{background:#dab1ff;color:#151125}
+.tables{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:18px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px;border-bottom:1px solid #2a4353}th:first-child,td:first-child{text-align:left}
+tr.selected{background:#382c4b}select{font:inherit;background:#203948;color:inherit;padding:5px}
+</style>
+<header><small>TERMINATOR · 7.7.9 · SIMULAZIONE OFFLINE</small><a href="index.html">Torna a Visione</a></header>
+<h1>Persona distesa · confronto senza LiDAR</h1>
+<p>17 dicembre 2026 · 09:37:18 &nbsp; / &nbsp; YOLO11n a 5 FPS · confidenza 50% · Pose disattivato</p>
+<section><nav><button id="play">Riproduci</button><button id="prev" aria-label="Campione precedente">←</button><button id="next" aria-label="Campione successivo">→</button><button id="start">Inizio tratto disteso</button><button id="loss">Perdita a 640</button></nav>
+<output id="time"></output><input type="range" min="0" value="0" aria-label="Posizione nel video" id="seek"></section>
+<nav id="holds">Memoria avviso</nav>
+<main id="cards"></main>
+<div id="bars"></div>
+<p><span class="seen">■ Rilevamento</span> · <span class="active">■ Conferma video</span> · <span class="memory">■ Solo memoria</span> · La fascia chiara indica il tratto disteso da 14,00 a 26,60 s. Seleziona un punto sulle barre per confrontare lo stesso istante.</p>
+<div class="tables">
+<article><h3>Tratto disteso · avviso attivo su 64 campioni</h3>
+<table><thead><tr><th>Memoria</th><th>320</th><th>416</th><th>640</th></tr></thead><tbody id="counts"></tbody></table>
+<p>La riga 0 s conta le sole conferme. Le altre includono il ricordo delle conferme precedenti, anche prima del secondo 14. Un rilevamento isolato non rinnova la memoria.</p></article>
+<article><h3>Avviso residuo dopo l’uscita · <select id="size" aria-label="Risoluzione uscite"><option>320</option><option>416</option><option selected>640</option></select></h3>
+<table><thead><tr><th>Prova</th><th>Uscita</th><th>Residuo</th></tr></thead><tbody id="exits"></tbody></table>
+<p>Primo campione senza persona visibile, annotato a 5 FPS. Il tempo residuo dipende dalla memoria selezionata. Uscire dall’inquadratura non dimostra che la persona si sia allontanata dal Rover.</p>
+<button id="leave">Rivedi l’uscita · Disteso</button> <a href="../risultati/disteso_778/memoria.csv" download>CSV memoria</a></article>
+</div>
+<footer>La conferma richiede lo stesso ID per almeno 0,20 s consecutivi. I conteggi si riferiscono ai 64 campioni del tratto disteso. A 640 l’avviso era già attivo al primo campione. La postura è annotata dal video. Il sistema segnala una persona senza stimarne la distanza o il rischio di collisione.</footer>
+<p><a href="../risultati/disteso_778/confronto.csv" download>Scarica il confronto CSV</a> &nbsp; · &nbsp; <a href="Analisi_guida.html#prove">Confronto con LiDAR</a></p>
+<script src="../risultati/disteso_778/confronto.js"></script>
+<script src="../memoria_779.js"></script>
+<script src="../risultati/disteso_778/memoria.js"></script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+if(!window.prove778){el("cards").textContent="Dati locali assenti. Esegui disteso_778.py.";throw Error("Dati assenti")}
+const runs=window.prove778,rows=runs[320].rows,sec=t=>(t/1000).toFixed(2).replace(".",",")+" s";
+const nearest=t=>rows.reduce((best,s,i)=>Math.abs(s.t-t)<Math.abs(rows[best].t-t)?i:best,0);
+let index=0,timer=null;
+let hold=0;
+const states={};
+function refresh(){
+  const pos=memoriaVideo.durations.indexOf(hold);
+  for(const [size,run] of Object.entries(runs))states[size]=memoriaVideo.states(run.rows,hold);
+  [...el("holds").children].forEach((b,i)=>b.setAttribute("aria-pressed",i===pos));
+  [...el("counts").rows].forEach((tr,i)=>tr.classList.toggle("selected",i===pos));
+  el("exits").replaceChildren();
+  for(const x of window.uscite779||[]){
+    if(x.size!==el("size").value)continue;
+    const tr=el("exits").insertRow();
+    for(const v of [x.name,sec(x.exit),x.delays[pos]==null?"—":sec(x.delays[pos])])tr.insertCell().textContent=v;
+  }
+  if(!el("exits").rows.length)el("exits").insertRow().insertCell().textContent="Esegui uscite_779.py e memoria_779.js";
+  show(index);
+}
+for(const h of memoriaVideo.durations){
+  const b=document.createElement("button"),tr=el("counts").insertRow();
+  b.textContent=h+" s";b.onclick=()=>{hold=h;refresh()};el("holds").append(b);
+  tr.insertCell().textContent=b.textContent;
+  for(const run of Object.values(runs))tr.insertCell().textContent=memoriaVideo.count(run.rows,h);
+}
+el("size").onchange=refresh;
+el("leave").onclick=()=>go(nearest(30200));
+el("seek").max=rows.length-1;
+for(const [size,{stats:s}] of Object.entries(runs)){
+  const card=document.createElement("article");
+  card.innerHTML='<header><b>'+size+' × '+({320:256,416:320,640:480})[size]+'</b><small id="score'+size+'"></small></header>'+
+    '<canvas width="640" height="480" id="img'+size+'"></canvas><div id="state'+size+'"></div>'+
+    '<p>'+s.hits+' rilevamenti · '+s.alerts+' campioni con avviso su '+s.total+'</p><button>Prima conferma nel tratto · '+sec(s.confirmed)+'</button>';
+  card.querySelector("button").onclick=()=>go(nearest(s.confirmed));
+  el("cards").append(card);
+  const bar=document.createElement("div");
+  bar.innerHTML=size+'<canvas width="1600" height="24" id="bar'+size+'"></canvas>';
+  bar.querySelector("canvas").onclick=e=>go(nearest(e.offsetX/e.target.clientWidth*rows.at(-1).t));
+  el("bars").append(bar);
+}
+function show(i){
+  index=Math.max(0,Math.min(i,rows.length-1));
+  const row=rows[index],image=new Image();
+  el("time").textContent=sec(row.t)+" / "+sec(rows.at(-1).t);
+  el("seek").value=index;
+  for(const [size,{rows:list}] of Object.entries(runs)){
+    const c=el("bar"+size).getContext("2d"), x=t=>t*1600/rows.at(-1).t;
+    c.fillStyle="#192c38";c.fillRect(0,0,1600,24);
+    c.fillStyle="#365262";c.fillRect(x(14000),0,x(12600),24);
+    list.forEach((s,j)=>{
+      const memo=states[size][j].memory;
+      if(!s.boxes.length&&!memo)return;
+      c.fillStyle=s.alert?"#ffb364":memo?"#dab1ff":"#79dafa";
+      c.fillRect(x(s.t),2,x((list[j+1]?.t??s.t+200)-s.t),20);
+    });
+    c.fillStyle="white";c.fillRect(x(row.t)-2,0,4,24);
+  }
+  image.onload=()=>{
+    if(rows[index]!==row)return;
+    for(const [size,{rows:list}] of Object.entries(runs)){
+      const s=list[index],c=el("img"+size).getContext("2d"),state=el("state"+size);
+      c.drawImage(image,0,0);
+      for(const b of s.boxes){
+        const [l,t,r,d]=b.box;
+        c.lineWidth=4;c.strokeStyle=b.alert?"#ffab40":"#54dfff";c.strokeRect(l,t,r-l,d-t);
+      }
+      el("score"+size).textContent=s.boxes.map(b=>"#"+b.id+" · "+b.score+"%").join(" ");
+      state.className=s.alert?"active":s.boxes.length?"seen":"";
+      state.textContent=s.alert?"Persona · distanza sconosciuta":s.boxes.length?"In attesa di conferma":"Nessun rilevamento";
+      const status=states[size][index];
+      if(status.memory){
+        state.className="memory";
+        state.textContent="In memoria · ultima conferma "+sec(status.age)+" fa";
+      }
+    }
+  };
+  image.onerror=()=>{if(rows[index]===row){stop();el("time").textContent="Fotogramma mancante"}};
+  image.src="../risultati/disteso_778/"+row.frame+".jpg";
+}
+function stop(){clearTimeout(timer);timer=null;el("play").textContent="Riproduci"}
+function go(i){stop();show(i)}
+function schedule(){
+  if(index===rows.length-1){stop();return}
+  timer=setTimeout(()=>{show(index+1);schedule()},rows[index+1].t-rows[index].t);
+}
+el("play").onclick=()=>{
+  if(timer!==null){stop();return}
+  if(index===rows.length-1)show(0);
+  el("play").textContent="Pausa";schedule();
+};
+el("prev").onclick=()=>go(index-1);el("next").onclick=()=>go(index+1);
+el("start").onclick=()=>go(nearest(14000));el("loss").onclick=()=>go(nearest(17400));
+el("seek").oninput=e=>go(+e.target.value);
+index=nearest(14000);refresh();
+</script>
+</html>

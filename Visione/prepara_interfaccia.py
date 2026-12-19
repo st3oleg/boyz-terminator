@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cv2
 import imageio_ffmpeg
+from telemetro import prepara_lidar
 
 BASE = Path(__file__).resolve().parent
 FPS = 30
@@ -79,6 +80,11 @@ def prepara():
                 session["poses"] = pose["frames"]
             else:
                 print(nome, "Pose obsolete o non allineate, ripetere analisi_pose.py")
+        try:
+            session["lidar"] = prepara_lidar(src, folder / "telemetro.js", len(frames))
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+            print(nome, "Telemetro non disponibile:", exc)
+            session["lidar"] = False
         sessioni.append(session)
     sessioni.sort(key=lambda s: s["nome"].rsplit("_", 1)[-1], reverse=True)
     dati = risultati / "sessioni.js"

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mappa permanente dei filari · AnelloFilari1</title>
+<link rel="stylesheet" href="guida.css">
+<style>
+a{color:var(--mint)}nav,.keys{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px}
+nav{justify-content:space-between;border-bottom:1px solid var(--edge)}
+label{cursor:pointer}input{accent-color:currentColor}
+.pole{display:inline-block;width:11px;height:11px;background:#ffe329;border:2px solid #ffe329;box-sizing:border-box}
+.pole.hit{background:#8421ce}
+.unita .singola,.unita #adjustment,.unita #turnInfo,.unita #poleInfo,.unita #detail,.unita #downloadTracks,.unita #downloadPoles,.unita #singleGeo{display:none}
+.unita .multi{display:flex}body:not(.unita) .multi{display:none}
+#plot{height:clamp(340px,63vh,1000px);touch-action:none;cursor:grab;background:#091821}
+#plot:active{cursor:grabbing}p{color:var(--soft);line-height:1.55}#coords{font-family:monospace}
+</style>
+<header><div><small>TERMINATOR · ANELLOFILARI1 / 17 DIC 2026</small>
+<h1>Mappa dei filari <span id="mode">· 16:45:12 PWM 60%</span></h1></div>
+<a href="WEB/index.html">Tutte le viste</a><a href="WEB/Analisi_guida.html">Analisi guida</a></header>
+<section>
+<nav><div><button id="fit">Intero giro</button> <button id="one">Prima inversione</button>
+<button id="two">Seconda inversione</button> <button id="detail" disabled>Correzione massima</button></div>
+<div><button id="minus" aria-label="Riduci">−</button> <button id="plus" aria-label="Ingrandisci">+</button>
+<label><input type="checkbox" id="north"> Nord in alto</label></div>
+<label><input id="merged" type="checkbox" disabled> Mappa permanente</label>
+<a class="multi" href="risultati/guida_164512/vigneto.geojson" download>GeoJSON vigneto</a>
+<a id="singleGeo" href="risultati/guida_164512/filari.geojson" download>GeoJSON filari</a>
+<a id="downloadPoles" href="risultati/guida_164512/pali.geojson" download hidden>GeoJSON pali e testate</a>
+<a id="downloadTracks" href="risultati/guida_164512/tracce.geojson" download hidden>GeoJSON tracce</a></nav>
+<div class="keys multi">
+<label><input type="checkbox" checked id="repeated"> <span class="pole hit"></span> Riscontro ripetuto</label>
+<label><input type="checkbox" checked id="uncertain"> <span class="pole"></span> Da verificare</label>
+<label><input type="checkbox" id="pending"> Solo i 13 pali inizialmente previsti</label>
+<span>■ Griglia · ◆ Terminale · ◇ Altri gruppi in testata</span></div>
+<div class="keys singola">
+<label style="color:#76e3a7"><input type="checkbox" checked id="filari"> Filari</label>
+<label><input type="checkbox" id="previsti" disabled> <span class="pole"></span> Pali previsti</label>
+<label><input type="checkbox" id="confermati" disabled> <span class="pole hit"></span> Pali confermati dal LiDAR</label>
+<label style="color:#fca8ff"><input type="checkbox" id="pali" disabled> Candidati originali</label>
+<label style="color:#4ef5fc"><input type="checkbox" id="testate" disabled> Testate LiDAR</label>
+<label style="color:#ffe329"><input type="checkbox" id="irregolari" disabled> ◆ Pali in testata</label>
+<label style="color:#ffb354"><input type="checkbox" checked id="estremita"> Estremità simulate</label>
+<label style="color:#66caff"><input type="checkbox" checked id="rtk"> Percorso RTK</label>
+<label style="color:#ff8dac"><input type="checkbox" id="original" disabled> Originale</label>
+<label style="color:#ffda4c"><input type="checkbox" id="virtual" disabled> Ricentrata</label>
+<label style="color:#fff3bb"><input type="checkbox" checked id="centri"> Centri corsie</label>
+<label style="color:#b0a7f4"><input type="checkbox" checked id="density"> Densità LiDAR</label>
+</div>
+<canvas id="plot" aria-label="Mappa dei filari con zoom e trascinamento"></canvas>
+<footer><span id="stats">Dati mancanti · esegui mappa_filari.py</span><span id="coords">Sposta il puntatore per leggere le coordinate</span></footer>
+</section>
+<p id="poleInfo">Per stimare pali e testate esegui pali_guida.py.</p>
+<p id="turnInfo" hidden></p>
+<p id="adjustment">Tracce non disponibili · esegui ricentra_guida.py dopo mappa_filari.py.</p>
+<p class="multi">Passa sui simboli per leggere i passaggi. Verde per i filari, tratteggio per i centri. Un riscontro ripetuto indica una posizione stabile, che può corrispondere anche a una vite. Solo analisi offline.</p>
+<p class="singola">Usa la rotella per ingrandire e trascina per spostarti. Il tratteggio sottile indica il centro della corsia intermedia, ricavato dai filari adiacenti. Le interruzioni indicano stime escluse. Le estremità sono stime della fase 7.3.16.2. Solo analisi offline.</p>
+<script src="risultati/guida_164512/filari.js"></script>
+<script src="risultati/guida_164512/pali.js"></script>
+<script src="risultati/guida_164512/tracce.js"></script>
+<script src="risultati/guida_164512/vigneto.js"></script>
+<script src="mappa_filari.js"></script>
+</html>

@@ -1,0 +1,18 @@
+"use strict";
+const assert=require("node:assert/strict");
+const {proiettaLidar,otticaIniziale}=require("./proiezione");
+const project=(scan,opts={})=>proiettaLidar(scan,{...otticaIniziale,pitch:0,height:0,...opts});
+const near=(x,y)=>assert(Math.abs(x-y)<1e-6);
+const [center,left,right]=project([[0,1000],[345,1000],[15,1000]]);
+near(center.u,320);
+near(center.v,240);
+assert(left.u<320 && right.u>320);
+near(left.u+right.u,640);
+assert.deepEqual(project([[180,1000],[0,80],[0,11000],[45,1000]]),[]);
+near(project([[10,1000]],{yaw:10})[0].u,320);
+assert(project([[0,1000]],{height:3})[0].v<240);
+assert(project([[0,1000]],{pitch:3})[0].v<240);
+assert(project([[0,1000]],{right:10})[0].u<320);
+assert.deepEqual(project([[0,300]],{forward:40}),[]);
+assert(project([[15,1000]],{roll:5})[0].v<240);
+console.log("Geometria della proiezione verificata");

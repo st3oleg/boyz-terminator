@@ -48,6 +48,7 @@ const provisionalColor = colors.getPropertyValue("--provisional").trim();
 
 function draw(i) {
     index = Math.min(data.frames.length-1, Math.max(0,i));
+    telemetro.draw(index);
     const frame = data.frames[index], sampleIndex = source[index];
     const items = results[sampleIndex];
     const boxes = items.filter(item => item.confirmed || $("pending").checked);
@@ -214,6 +215,7 @@ function load() {
     video.pause();
     data = sessions[$("sessione").selectedIndex];
     index = 0;
+    telemetro.load(data);
     $("errore").hidden = true;
     seek.max = data.frames.length-1;
     video.src = "risultati/"+encodeURIComponent(data.nome)+"/anteprima.mp4";

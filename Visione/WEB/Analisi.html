@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="it">
 <meta charset="utf-8">
+<base href="../">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Analisi video · Terminator</title>
 <link rel="stylesheet" href="analisi.css">
@@ -55,6 +56,15 @@
 <label class="toggle"><input id="show" type="checkbox" checked> Riquadri</label>
 </div></div>
 </section>
+<details class="panel comparison" id="rangePanel">
+<summary>Telemetro LiDAR · vista anteriore</summary>
+<div class="line sampling"><label>Scala <select id="rangeScale"><option>3</option><option>5</option><option selected>10</option><option>15</option></select> m</label>
+<button id="rangeNext" type="button">Prossimo ritorno</button></div>
+<canvas id="rangeMap" width="800" height="410" aria-label="Ritorni LiDAR davanti al Rover"></canvas>
+<p id="rangeStatus"></p>
+<output id="rangeValue"></output>
+<p>Seleziona un punto sulla mappa per fermare il video e misurarlo. Origine nel LiDAR, piano a circa 74 cm. Nessun ritorno non significa passaggio libero.</p>
+</details>
 <section class="panel classes">
 <div class="line"><h2>Classi da mostrare</h2><button id="resetClasses">Solo persone</button></div>
 <p id="selection"></p>
@@ -127,5 +137,6 @@
 <script src="tracking.js"></script>
 <script src="posture.js"></script>
 <script src="profili.js"></script>
+<script src="range.js"></script>
 <script src="analisi.js"></script>
 </html>

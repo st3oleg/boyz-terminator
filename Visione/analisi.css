@@ -127,3 +127,8 @@ summary{cursor:pointer;font-weight:600}
 .compareChoices select{font-size:12px}
 #profileTable th,#profileTable td{vertical-align:top}
 }
+#rangePanel{margin-top:16px}
+#rangeMap{width:100%;display:block;background:#0d171c;border-radius:10px;cursor:crosshair}
+#rangePanel p{color:var(--soft);margin-top:10px;font-size:14px}
+#rangeValue{display:block;color:var(--green);margin-top:8px;font-weight:600}
+#rangePanel .sampling{flex-wrap:wrap}

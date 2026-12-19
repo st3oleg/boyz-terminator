@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visione persone e prestazioni · Terminator</title>
+<link rel="stylesheet" href="../guida.css">
+<style>
+body{max-width:1220px;padding-top:24px}
+a{color:var(--mint);text-decoration:none}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px}
+aside{display:flex;flex-direction:column;gap:14px}
+aside section{padding:18px}
+h2{padding:0;min-height:0;margin-bottom:14px;font-size:18px}
+p{color:var(--soft);line-height:1.55;margin:10px 0 0}
+#scene{position:relative;background:black;aspect-ratio:4/3}
+video{display:block;width:100%;height:100%}
+#boxes{position:absolute;inset:0;pointer-events:none}
+#player{align-self:start}
+#controls{padding:14px}
+#strip{height:12px;background:#304655;border-radius:4px}
+#seek{position:static;height:18px;opacity:1;width:100%;margin:4px 0 10px;cursor:pointer}
+.row,label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+label{padding:7px 0;cursor:pointer}
+input[type=checkbox]{width:17px;height:17px}
+time{font-size:15px;margin-left:auto}
+#list div{padding:9px 0;border-top:1px solid var(--edge);display:flex;justify-content:space-between}
+#list{min-height:42px}
+#list p{margin:0}
+#count{font-size:23px;color:var(--mint)}
+#jump button{width:100%;text-align:left;margin-top:8px;display:flex;justify-content:space-between}
+#jump button:first-child{margin:0}
+#message{color:#ffc071}
+#clip{max-width:100%}
+@media(max-width:850px){main{grid-template-columns:1fr}#play{min-width:0}body{max-width:680px}time{font-size:13px}}
+</style>
+<style>
+#monitor{margin:18px 0;padding:16px}
+#monitor header{margin:0}
+#monitor h2{margin:0}
+#source{max-width:100%}
+#charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(192px,1fr));gap:10px;margin:15px 0}
+#charts article{border:1px solid var(--edge);background:#0b1a24;border-radius:10px;padding:12px;min-width:0}
+#charts b{display:block;font-size:19px;margin:6px 0}
+#charts span,#monitor p,#monitor output{font-size:13px;color:var(--soft)}
+#charts svg{display:block;width:100%;height:92px;cursor:crosshair;margin-top:8px}
+#moment{flex:1;min-width:100px}
+#monitor label{padding:7px 10px;border:1px solid var(--edge);border-radius:8px}
+#monitor label:focus-within{outline:2px solid white}
+#logfile{width:1px;opacity:0;position:absolute}
+</style>
+<header>
+<div><small><a href="index.html">‹ TERMINATOR</a> &nbsp; / &nbsp; USB 1 · OFFLINE</small>
+<h1>Visione persone <span>· 7.5.3</span></h1></div>
+<select id="clip" aria-label="Registrazione"></select>
+</header>
+<div id="message" role="alert">Dati assenti. Esegui prepara_visione_live.py nella cartella Visione.</div>
+<main>
+<section id="player">
+<div id="scene"><video id="film" playsinline muted preload="auto"></video><canvas id="boxes" width="640" height="480"></canvas></div>
+<div id="controls">
+<canvas id="strip" width="2000" height="12" aria-label="Presenze nel tempo"></canvas>
+<input type="range" id="seek" min="0" step="1" value="0" aria-label="Fotogramma video">
+<div class="row">
+<button id="play">▶ Riproduci</button>
+<button id="prev" title="Campione precedente" aria-label="Campione precedente">−0,2 s</button>
+<button id="next" title="Campione successivo" aria-label="Campione successivo">+0,2 s</button>
+<select id="speed" aria-label="Velocità"><option>0.25×</option><option>0.5×</option><option selected>1×</option><option>2×</option></select>
+<time id="clock"></time>
+</div></div></section>
+<aside>
+<section><h2>Persone confermate <span id="count">—</span></h2>
+<div id="list"></div>
+<p id="sample"></p>
+<p>Gli ID seguono i riquadri nella singola registrazione. Dopo una perdita può cambiare l’ID della stessa persona.</p></section>
+<section><h2>Vai al prossimo evento</h2><div id="jump"></div>
+<p id="summary"></p></section>
+<section><h2>Mostra sul video</h2>
+<label><input type="checkbox" checked id="overlay">Riquadri</label>
+<label><input type="checkbox" checked id="ids">Identificativi</label>
+<label class="blue"><input type="checkbox" checked id="pending">Rilevamenti provvisori</label>
+<label class="orange"><input type="checkbox" checked id="memory">Ultima posizione · fino a 1 s</label>
+</section>
+</aside>
+</main>
+<section id="monitor">
+<header><h2>Prestazioni del riconoscimento</h2>
+<div class="row"><select id="source" aria-label="Origine delle misure"></select>
+<label>Apri registro JSONL<input type="file" id="logfile" accept=".jsonl,.log,.txt"></label></div></header>
+<p id="method"></p>
+<p id="logerror" role="alert" class="orange"></p>
+<div id="charts"></div>
+<div class="row"><span>0 s</span><input id="moment" type="range" min="0" step="1" aria-label="Intervallo di elaborazione"><span id="duration"></span></div>
+<output id="interval"></output>
+</section>
+<footer>YOLO11n · 320×256 · 5 campioni/s · soglia 50% · 2 rilevamenti consecutivi · Pose spenta. L’assenza di rilevamenti non garantisce il passaggio libero.</footer>
+<script src="../risultati/visione_live/indice.js"></script>
+<script src="../risultati/visione_live/pi.js"></script>
+<script src="../prestazioni_live.js"></script>
+<script src="../visione_live.js"></script>
+</html>
